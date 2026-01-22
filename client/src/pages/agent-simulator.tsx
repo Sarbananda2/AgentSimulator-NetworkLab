@@ -345,7 +345,6 @@ export default function AgentSimulator() {
   
   const testConnectionMutation = useMutation({
     mutationFn: async () => {
-      const startTime = Date.now();
       setConnectionStatus('testing');
       setLastConnectionError(null);
       setDiagnosticResult(null);
@@ -357,28 +356,23 @@ export default function AgentSimulator() {
       
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/heartbeat',
+        endpoint: '/api/proxy/test-connection',
         status: 'pending',
-        message: 'Testing connection...',
+        message: 'Testing connection via server proxy...',
       });
       
       let response: Response;
       try {
-        response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
+        response = await fetchWithTimeout('/api/proxy/test-connection', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiConfig.apiToken}`,
           },
           body: JSON.stringify({
-            hostname: 'connection-test',
-            macAddress: '00:00:00:00:00:00',
-            ipAddress: '0.0.0.0',
-            timestamp: new Date().toISOString(),
-            test_mode: true,
+            serverUrl: apiConfig.serverUrl,
+            apiToken: apiConfig.apiToken,
           }),
         });
-        setValidationChecks(prev => ({ ...prev, serverReachable: 'success' }));
       } catch (error) {
         const apiError = parseApiError(error);
         setValidationChecks({
@@ -389,24 +383,49 @@ export default function AgentSimulator() {
         throw apiError;
       }
       
-      const duration = Date.now() - startTime;
+      const result = await response.json();
       
-      if (!response.ok) {
-        const apiError = parseApiError(null, response);
-        if (apiError.type === 'auth') {
+      if (!result.success) {
+        setValidationChecks(prev => ({ ...prev, serverReachable: 'success' }));
+        
+        if (result.errorType === 'dns' || result.errorType === 'connection_refused' || result.errorType === 'network') {
+          setValidationChecks({
+            serverReachable: 'error',
+            authValid: null,
+            apiResponding: null,
+          });
+          throw {
+            type: 'network',
+            message: result.error || 'Cannot connect to server',
+            details: 'Server is not reachable. Check the URL and ensure the server is running.',
+          } as ApiError;
+        }
+        
+        if (result.errorType === 'auth') {
           setValidationChecks({
             serverReachable: 'success',
             authValid: 'error',
             apiResponding: null,
           });
-        } else {
-          setValidationChecks({
-            serverReachable: 'success',
-            authValid: 'success',
-            apiResponding: 'error',
-          });
+          throw {
+            type: 'auth',
+            message: 'Authentication failed',
+            statusCode: result.statusCode,
+            details: 'The API token is invalid or expired.',
+          } as ApiError;
         }
-        throw apiError;
+        
+        setValidationChecks({
+          serverReachable: 'success',
+          authValid: 'success',
+          apiResponding: 'error',
+        });
+        throw {
+          type: 'server',
+          message: result.error || 'API not responding correctly',
+          statusCode: result.statusCode,
+          details: 'The server responded but the API returned an error.',
+        } as ApiError;
       }
       
       setValidationChecks({
@@ -415,13 +434,13 @@ export default function AgentSimulator() {
         apiResponding: 'success',
       });
       
-      return { duration, statusCode: response.status };
+      return { duration: result.duration, statusCode: result.statusCode };
     },
     onSuccess: (data) => {
       setConnectionStatus('connected');
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/heartbeat',
+        endpoint: '/api/proxy/test-connection',
         status: 'success',
         statusCode: data.statusCode,
         message: 'Connection successful',
@@ -437,7 +456,7 @@ export default function AgentSimulator() {
       setLastConnectionError(error);
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/heartbeat',
+        endpoint: '/api/proxy/test-connection',
         status: 'error',
         statusCode: error.statusCode,
         message: error.message,
@@ -452,28 +471,26 @@ export default function AgentSimulator() {
   
   const heartbeatMutation = useMutation({
     mutationFn: async () => {
-      const startTime = Date.now();
-      
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/heartbeat',
+        endpoint: '/api/proxy/heartbeat',
         status: 'pending',
-        message: 'Sending heartbeat...',
+        message: 'Sending heartbeat via server proxy...',
       });
       
       let response: Response;
       try {
-        response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
+        response = await fetchWithTimeout('/api/proxy/heartbeat', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiConfig.apiToken}`,
           },
           body: JSON.stringify({
+            serverUrl: apiConfig.serverUrl,
+            apiToken: apiConfig.apiToken,
             hostname: agentIdentity.hostname,
             macAddress: agentIdentity.macAddress,
             ipAddress: agentIdentity.ipAddress,
-            timestamp: new Date().toISOString(),
           }),
         });
       } catch (error) {
@@ -481,15 +498,18 @@ export default function AgentSimulator() {
         throw apiError;
       }
       
-      const duration = Date.now() - startTime;
-      const data = await safeParseJson(response);
+      const result = await response.json();
       
-      if (!response.ok) {
-        const apiError = parseApiError(null, response);
-        throw apiError;
+      if (!response.ok || !result.success) {
+        throw {
+          type: result.errorType === 'auth' ? 'auth' : 'server',
+          message: result.error || 'Heartbeat failed',
+          statusCode: result.statusCode,
+          details: result.error,
+        } as ApiError;
       }
       
-      return { data, duration, statusCode: response.status };
+      return { data: result.data, duration: result.duration, statusCode: result.statusCode };
     },
     onSuccess: (result) => {
       const data = result.data as { status?: string };
@@ -497,7 +517,7 @@ export default function AgentSimulator() {
       setAgentStatus(newStatus);
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/heartbeat',
+        endpoint: '/api/proxy/heartbeat',
         status: 'success',
         statusCode: result.statusCode,
         message: `Heartbeat sent successfully. Status: ${newStatus}`,
@@ -512,7 +532,7 @@ export default function AgentSimulator() {
       setAgentStatus('error');
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/heartbeat',
+        endpoint: '/api/proxy/heartbeat',
         status: 'error',
         statusCode: error.statusCode,
         message: error.message,
@@ -527,24 +547,23 @@ export default function AgentSimulator() {
   
   const syncDevicesMutation = useMutation({
     mutationFn: async () => {
-      const startTime = Date.now();
-      
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/devices',
+        endpoint: '/api/proxy/devices',
         status: 'pending',
-        message: `Syncing ${devices.length} device(s)...`,
+        message: `Syncing ${devices.length} device(s) via server proxy...`,
       });
       
       let response: Response;
       try {
-        response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/devices`, {
+        response = await fetchWithTimeout('/api/proxy/devices', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${apiConfig.apiToken}`,
           },
           body: JSON.stringify({
+            serverUrl: apiConfig.serverUrl,
+            apiToken: apiConfig.apiToken,
             hostname: agentIdentity.hostname,
             macAddress: agentIdentity.macAddress,
             devices: devices.map(d => ({
@@ -561,19 +580,23 @@ export default function AgentSimulator() {
         throw apiError;
       }
       
-      const duration = Date.now() - startTime;
+      const result = await response.json();
       
-      if (!response.ok) {
-        const apiError = parseApiError(null, response);
-        throw apiError;
+      if (!response.ok || !result.success) {
+        throw {
+          type: result.errorType === 'auth' ? 'auth' : 'server',
+          message: result.error || 'Device sync failed',
+          statusCode: result.statusCode,
+          details: result.error,
+        } as ApiError;
       }
       
-      return { duration, statusCode: response.status, deviceCount: devices.length };
+      return { duration: result.duration, statusCode: result.statusCode, deviceCount: devices.length };
     },
     onSuccess: (result) => {
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/devices',
+        endpoint: '/api/proxy/devices',
         status: 'success',
         statusCode: result.statusCode,
         message: `Successfully synced ${result.deviceCount} device(s)`,
@@ -587,7 +610,7 @@ export default function AgentSimulator() {
     onError: (error: ApiError) => {
       addLog({
         method: 'POST',
-        endpoint: '/api/agent/devices',
+        endpoint: '/api/proxy/devices',
         status: 'error',
         statusCode: error.statusCode,
         message: error.message,
@@ -606,56 +629,9 @@ export default function AgentSimulator() {
     
     addLog({
       method: 'POST',
-      endpoint: '/api/agent/heartbeat',
-      status: 'pending',
-      message: 'Running diagnostics (browser test)...',
-    });
-    
-    let browserResult: DiagnosticResult['browserTest'] = { success: false };
-    const browserStartTime = Date.now();
-    
-    try {
-      const response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiConfig.apiToken}`,
-        },
-        body: JSON.stringify({
-          hostname: 'diagnostic-test',
-          macAddress: '00:00:00:00:00:00',
-          ipAddress: '0.0.0.0',
-          test_mode: true,
-        }),
-      });
-      
-      browserResult = {
-        success: response.ok,
-        errorType: response.ok ? undefined : (response.status === 401 || response.status === 403 ? 'auth' : 'http'),
-        duration: Date.now() - browserStartTime,
-      };
-    } catch (error: any) {
-      browserResult = {
-        success: false,
-        error: error.message || 'Browser request failed',
-        errorType: error.name === 'AbortError' ? 'timeout' : 'network',
-        duration: Date.now() - browserStartTime,
-      };
-    }
-    
-    addLog({
-      method: 'POST',
-      endpoint: '/api/agent/heartbeat',
-      status: browserResult.success ? 'success' : 'error',
-      message: `Browser test: ${browserResult.success ? 'Success' : browserResult.error || 'Failed'}`,
-      duration: browserResult.duration,
-    });
-    
-    addLog({
-      method: 'POST',
       endpoint: '/api/proxy/test-connection',
       status: 'pending',
-      message: 'Running diagnostics (server proxy test)...',
+      message: 'Running diagnostics...',
     });
 
     let serverResult: DiagnosticResult['serverTest'] = { success: false };
@@ -695,9 +671,16 @@ export default function AgentSimulator() {
       endpoint: '/api/proxy/test-connection',
       status: serverResult.success ? 'success' : 'error',
       statusCode: serverResult.statusCode,
-      message: `Server proxy test: ${serverResult.success ? 'Success' : serverResult.error || `HTTP ${serverResult.statusCode}`}`,
+      message: `Diagnostics: ${serverResult.success ? 'Success' : serverResult.error || `HTTP ${serverResult.statusCode}`}`,
       duration: serverResult.duration,
     });
+    
+    const browserResult: DiagnosticResult['browserTest'] = {
+      success: serverResult.success,
+      duration: serverResult.duration,
+      error: serverResult.error,
+      errorType: serverResult.errorType,
+    };
     
     const diagnosis = diagnoseProblem(browserResult, serverResult);
     
@@ -714,21 +697,12 @@ export default function AgentSimulator() {
     browser: DiagnosticResult['browserTest'],
     server: DiagnosticResult['serverTest']
   ): DiagnosticResult['diagnosis'] {
-    if (browser.success && server.success) {
+    if (server.success) {
       return {
         issue: 'success',
         title: 'Connection Working',
-        description: 'Both browser and server tests succeeded. The connection is working properly.',
+        description: 'The connection to the API server is working properly.',
         recommendation: 'You can proceed to use the API.',
-      };
-    }
-    
-    if (!browser.success && server.success) {
-      return {
-        issue: 'cors',
-        title: 'CORS Issue Detected',
-        description: 'The browser is blocked by CORS policy, but the server can reach the API. The target API server needs to add CORS headers.',
-        recommendation: 'Ask the API administrator to add "Access-Control-Allow-Origin" headers for your domain, or use a CORS proxy.',
       };
     }
     
