@@ -39,7 +39,8 @@ import {
   User,
   Zap,
   Check,
-  Copy
+  Copy,
+  Shuffle
 } from "lucide-react";
 import type { AgentStatus, Device, ApiLogEntry } from "@/lib/types";
 
@@ -223,6 +224,68 @@ const deviceTypes = [
   { value: 'storage', label: 'Storage', icon: HardDrive },
   { value: 'other', label: 'Other', icon: Cpu },
 ];
+
+const randomDeviceData: Record<string, { names: string[]; manufacturers: string[]; models: string[] }> = {
+  router: {
+    names: ['Core Router', 'Edge Router', 'Branch Router', 'WAN Router', 'Gateway Router', 'Distribution Router'],
+    manufacturers: ['Cisco', 'Juniper', 'Arista', 'MikroTik', 'Ubiquiti'],
+    models: ['ISR4431', 'ISR4351', 'ASR1001-X', 'MX204', 'CCR1036', 'EdgeRouter 12'],
+  },
+  switch: {
+    names: ['Access Switch', 'Core Switch', 'Distribution Switch', 'ToR Switch', 'Aggregation Switch'],
+    manufacturers: ['Cisco', 'Arista', 'HPE', 'Juniper', 'Dell'],
+    models: ['Catalyst 9300', 'Nexus 9336C', '7050X3', 'EX4650', 'S5248F-ON'],
+  },
+  server: {
+    names: ['Web Server', 'Database Server', 'App Server', 'File Server', 'Mail Server', 'API Server'],
+    manufacturers: ['Dell', 'HPE', 'Lenovo', 'Supermicro', 'Cisco'],
+    models: ['PowerEdge R750', 'ProLiant DL380', 'ThinkSystem SR650', 'UCS C220 M6', 'SYS-620P'],
+  },
+  workstation: {
+    names: ['Dev Workstation', 'Design Station', 'Engineering PC', 'CAD Station', 'Analyst PC'],
+    manufacturers: ['Dell', 'HP', 'Lenovo', 'Apple', 'ASUS'],
+    models: ['Precision 7920', 'Z8 G5', 'ThinkStation P620', 'Mac Studio', 'ProArt Station'],
+  },
+  storage: {
+    names: ['Primary NAS', 'Backup Storage', 'Archive Storage', 'SAN Array', 'Object Store'],
+    manufacturers: ['NetApp', 'Dell EMC', 'Pure Storage', 'Synology', 'QNAP'],
+    models: ['AFF A400', 'PowerStore 500', 'FlashArray//X', 'RS4021xs+', 'TS-h2490FU'],
+  },
+  other: {
+    names: ['Network Device', 'IoT Gateway', 'Security Appliance', 'Load Balancer', 'Firewall'],
+    manufacturers: ['Palo Alto', 'Fortinet', 'F5', 'Checkpoint', 'SonicWall'],
+    models: ['PA-3260', 'FortiGate 200F', 'BIG-IP i5800', 'Quantum 6200', 'NSa 4700'],
+  },
+};
+
+function generateRandomSerial(): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const prefixes = ['FCW', 'SN', 'PN', 'HW', 'DEV'];
+  const prefix = prefixes[Math.floor(Math.random() * prefixes.length)];
+  let serial = prefix;
+  for (let i = 0; i < 8; i++) {
+    serial += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return serial;
+}
+
+function generateRandomDevice() {
+  const types = Object.keys(randomDeviceData);
+  const type = types[Math.floor(Math.random() * types.length)];
+  const data = randomDeviceData[type];
+  const name = data.names[Math.floor(Math.random() * data.names.length)];
+  const manufacturer = data.manufacturers[Math.floor(Math.random() * data.manufacturers.length)];
+  const model = data.models[Math.floor(Math.random() * data.models.length)];
+  const number = String(Math.floor(Math.random() * 99) + 1).padStart(2, '0');
+  
+  return {
+    name: `${name} ${number}`,
+    type,
+    manufacturer,
+    model,
+    serialNumber: generateRandomSerial(),
+  };
+}
 
 function Stepper({ currentStep, onStepClick, connectionVerified }: { 
   currentStep: WizardStep; 
@@ -1570,10 +1633,25 @@ export default function AgentSimulator() {
                                 </FormItem>
                               )}
                             />
-                            <div className="flex items-end">
+                            <div className="flex items-end gap-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                data-testid="button-randomize-device"
+                                onClick={() => {
+                                  const randomDevice = generateRandomDevice();
+                                  deviceForm.setValue('name', randomDevice.name);
+                                  deviceForm.setValue('type', randomDevice.type);
+                                  deviceForm.setValue('manufacturer', randomDevice.manufacturer);
+                                  deviceForm.setValue('model', randomDevice.model);
+                                  deviceForm.setValue('serialNumber', randomDevice.serialNumber);
+                                }}
+                              >
+                                <Shuffle className="h-4 w-4" />
+                              </Button>
                               <Button
                                 type="submit"
-                                className="w-full"
+                                className="flex-1"
                                 data-testid="button-add-device"
                               >
                                 <Plus className="h-4 w-4 mr-2" />
