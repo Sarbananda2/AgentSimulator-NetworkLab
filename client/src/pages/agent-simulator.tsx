@@ -46,6 +46,30 @@ interface ApiError {
   details?: string;
 }
 
+interface DiagnosticResult {
+  browserTest: {
+    success: boolean;
+    error?: string;
+    errorType?: string;
+    duration?: number;
+  };
+  serverTest: {
+    success: boolean;
+    statusCode?: number;
+    statusText?: string;
+    error?: string;
+    errorType?: string;
+    duration?: number;
+    responseBody?: any;
+  };
+  diagnosis: {
+    issue: 'cors' | 'auth' | 'network' | 'not_found' | 'server_error' | 'timeout' | 'ssl' | 'dns' | 'success' | 'unknown';
+    title: string;
+    description: string;
+    recommendation: string;
+  };
+}
+
 function parseApiError(error: unknown, response?: Response): ApiError {
   if (error instanceof TypeError) {
     return {
@@ -223,6 +247,8 @@ export default function AgentSimulator() {
   const [apiLogs, setApiLogs] = useState<ApiLogEntry[]>([]);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('untested');
   const [lastConnectionError, setLastConnectionError] = useState<ApiError | null>(null);
+  const [diagnosticResult, setDiagnosticResult] = useState<DiagnosticResult | null>(null);
+  const [isDiagnosing, setIsDiagnosing] = useState(false);
   
   const addLog = useCallback((entry: Omit<ApiLogEntry, 'id' | 'timestamp'>) => {
     setApiLogs(prev => [{
@@ -490,6 +516,246 @@ export default function AgentSimulator() {
     
     testConnectionMutation.mutate();
   };
+
+  const runDiagnostics = async () => {
+    const isValid = await apiConfigForm.trigger();
+    
+    if (!isValid || !apiConfig.serverUrl || !apiConfig.apiToken) {
+      toast({
+        title: "Configuration Required",
+        description: "Please enter valid server URL and API token first.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsDiagnosing(true);
+    setDiagnosticResult(null);
+
+    addLog({
+      method: 'POST',
+      endpoint: '/api/agent/heartbeat',
+      status: 'pending',
+      message: 'Running diagnostics (browser test)...',
+    });
+
+    let browserResult: DiagnosticResult['browserTest'] = { success: false };
+    const browserStartTime = Date.now();
+    
+    try {
+      const response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiConfig.apiToken}`,
+        },
+        body: JSON.stringify({
+          hostname: 'diagnostic-test',
+          mac_address: '00:00:00:00:00:00',
+          ip_address: '0.0.0.0',
+          test_mode: true,
+        }),
+      });
+      
+      browserResult = {
+        success: response.ok,
+        errorType: response.ok ? undefined : (response.status === 401 || response.status === 403 ? 'auth' : 'http'),
+        duration: Date.now() - browserStartTime,
+      };
+      
+      if (!response.ok) {
+        browserResult.error = `HTTP ${response.status}`;
+      }
+    } catch (error: any) {
+      browserResult = {
+        success: false,
+        error: error.message || 'Network error',
+        errorType: error.name === 'AbortError' ? 'timeout' : 'network',
+        duration: Date.now() - browserStartTime,
+      };
+    }
+
+    addLog({
+      method: 'POST',
+      endpoint: '/api/agent/heartbeat',
+      status: browserResult.success ? 'success' : 'error',
+      message: `Browser test: ${browserResult.success ? 'Success' : browserResult.error || 'Failed'}`,
+      duration: browserResult.duration,
+    });
+
+    addLog({
+      method: 'POST',
+      endpoint: '/api/proxy/test-connection',
+      status: 'pending',
+      message: 'Running diagnostics (server proxy test)...',
+    });
+
+    let serverResult: DiagnosticResult['serverTest'] = { success: false };
+    
+    try {
+      const response = await fetch('/api/proxy/test-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          serverUrl: apiConfig.serverUrl,
+          apiToken: apiConfig.apiToken,
+        }),
+      });
+      
+      const contentType = response.headers.get('content-type');
+      if (contentType?.includes('application/json')) {
+        const data = await response.json();
+        serverResult = data;
+      } else {
+        const text = await response.text();
+        serverResult = {
+          success: false,
+          error: `Unexpected response: ${text.substring(0, 100)}`,
+          errorType: 'internal',
+        };
+      }
+    } catch (error: any) {
+      serverResult = {
+        success: false,
+        error: error.message || 'Proxy request failed',
+        errorType: 'internal',
+      };
+    }
+
+    addLog({
+      method: 'POST',
+      endpoint: '/api/proxy/test-connection',
+      status: serverResult.success ? 'success' : 'error',
+      statusCode: serverResult.statusCode,
+      message: serverResult.success 
+        ? `Server proxy test: Success (${serverResult.statusCode})` 
+        : `Server proxy test: ${serverResult.error || `HTTP ${serverResult.statusCode}`}`,
+      duration: serverResult.duration,
+    });
+
+    const diagnosis = analyzeDiagnosis(browserResult, serverResult);
+
+    setDiagnosticResult({ browserTest: browserResult, serverTest: serverResult, diagnosis });
+    setIsDiagnosing(false);
+
+    addLog({
+      method: 'INFO',
+      endpoint: 'diagnostics',
+      status: diagnosis.issue === 'success' ? 'success' : 'error',
+      message: `Diagnosis: ${diagnosis.title}`,
+    });
+  };
+
+  function analyzeDiagnosis(
+    browser: DiagnosticResult['browserTest'], 
+    server: DiagnosticResult['serverTest']
+  ): DiagnosticResult['diagnosis'] {
+    if (browser.success && server.success) {
+      return {
+        issue: 'success',
+        title: 'Connection Successful',
+        description: 'Both browser and server tests passed. Your configuration is correct.',
+        recommendation: 'You can now use all features of the Agent Simulator.',
+      };
+    }
+
+    if (!browser.success && server.success) {
+      return {
+        issue: 'cors',
+        title: 'CORS Issue Detected',
+        description: 'The server is reachable and responded successfully, but the browser blocked the request due to CORS (Cross-Origin Resource Sharing) policy.',
+        recommendation: 'Configure your API server to include CORS headers: Access-Control-Allow-Origin, Access-Control-Allow-Headers, and Access-Control-Allow-Methods.',
+      };
+    }
+
+    if (server.errorType === 'auth') {
+      return {
+        issue: 'auth',
+        title: 'Authentication Failed',
+        description: `The server returned ${server.statusCode} - your API token is invalid or expired.`,
+        recommendation: 'Check that your API token is correct and has not expired. Generate a new token if needed.',
+      };
+    }
+
+    if (server.errorType === 'not_found') {
+      return {
+        issue: 'not_found',
+        title: 'Endpoint Not Found',
+        description: 'The server returned 404 - the API endpoint does not exist at this URL.',
+        recommendation: 'Verify the server URL is correct. The API should have a /api/agent/heartbeat endpoint.',
+      };
+    }
+
+    if (server.errorType === 'dns') {
+      return {
+        issue: 'dns',
+        title: 'DNS Resolution Failed',
+        description: 'Could not resolve the server hostname. The domain name may be incorrect or not exist.',
+        recommendation: 'Check that the server URL domain is spelled correctly and the server exists.',
+      };
+    }
+
+    if (server.errorType === 'connection_refused') {
+      return {
+        issue: 'network',
+        title: 'Connection Refused',
+        description: 'The server actively refused the connection. It may be offline or not listening on the expected port.',
+        recommendation: 'Verify the server is running and accepting connections on the specified port.',
+      };
+    }
+
+    if (server.errorType === 'ssl') {
+      return {
+        issue: 'ssl',
+        title: 'SSL/TLS Error',
+        description: 'There was a certificate or SSL handshake error connecting to the server.',
+        recommendation: 'Ensure the server has a valid SSL certificate, or try using http:// instead of https://.',
+      };
+    }
+
+    if (server.errorType === 'timeout') {
+      return {
+        issue: 'timeout',
+        title: 'Request Timeout',
+        description: 'The server took too long to respond (over 10 seconds).',
+        recommendation: 'The server may be overloaded or unreachable. Try again later or check the server status.',
+      };
+    }
+
+    if (server.errorType === 'server_error') {
+      return {
+        issue: 'server_error',
+        title: 'Server Error',
+        description: `The server returned an error (${server.statusCode}). This is a problem on the server side.`,
+        recommendation: 'Check the server logs for more details. This is not a configuration issue on your side.',
+      };
+    }
+
+    if (server.errorType === 'client_error') {
+      return {
+        issue: 'unknown',
+        title: `Client Error (${server.statusCode})`,
+        description: `The server returned a ${server.statusCode} error. This may indicate a problem with the request format.`,
+        recommendation: 'Check that the API endpoint accepts the expected request format.',
+      };
+    }
+
+    if (server.errorType === 'network') {
+      return {
+        issue: 'network',
+        title: 'Network Error',
+        description: server.error || 'Could not establish a connection to the server.',
+        recommendation: 'Check the server URL is correct and the server is running and accessible.',
+      };
+    }
+
+    return {
+      issue: 'unknown',
+      title: 'Connection Failed',
+      description: server.error || browser.error || 'An unknown error occurred.',
+      recommendation: 'Check the server URL and ensure the server is running.',
+    };
+  }
   
   const sendHeartbeat = () => {
     if (!isConfigured) {
@@ -713,7 +979,7 @@ export default function AgentSimulator() {
                           ) : (
                             <AlertTriangle className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
                           )}
-                          <div>
+                          <div className="flex-1">
                             <p className="font-medium text-sm text-red-700 dark:text-red-400" data-testid="text-connection-error">
                               {lastConnectionError.message}
                               {lastConnectionError.statusCode && ` (${lastConnectionError.statusCode})`}
@@ -723,9 +989,119 @@ export default function AgentSimulator() {
                                 {lastConnectionError.details}
                               </p>
                             )}
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={runDiagnostics}
+                              disabled={isDiagnosing}
+                              className="mt-2"
+                              data-testid="button-run-diagnostics"
+                            >
+                              {isDiagnosing ? (
+                                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                              ) : (
+                                <Activity className="h-4 w-4 mr-2" />
+                              )}
+                              Run Diagnostics
+                            </Button>
                           </div>
                         </>
                       )}
+                    </div>
+                  </div>
+                )}
+                
+                {isDiagnosing && (
+                  <div className="p-4 rounded-md border bg-muted" data-testid="diagnostics-running-panel">
+                    <div className="flex items-center gap-3">
+                      <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                      <div>
+                        <p className="font-medium text-sm">Running Diagnostics...</p>
+                        <p className="text-xs text-muted-foreground">Testing both browser and server connections to identify the issue</p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                
+                {diagnosticResult && !isDiagnosing && (
+                  <div className="space-y-3" data-testid="diagnostics-result-panel">
+                    <div className={`p-4 rounded-md border ${
+                      diagnosticResult.diagnosis.issue === 'success' 
+                        ? 'bg-emerald-500/10 border-emerald-500/30' 
+                        : 'bg-amber-500/10 border-amber-500/30'
+                    }`}>
+                      <div className="flex items-start gap-3">
+                        {diagnosticResult.diagnosis.issue === 'success' ? (
+                          <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
+                        ) : diagnosticResult.diagnosis.issue === 'cors' ? (
+                          <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                        ) : diagnosticResult.diagnosis.issue === 'auth' ? (
+                          <ShieldAlert className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                        ) : (
+                          <XCircle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                        )}
+                        <div className="flex-1">
+                          <p className={`font-medium text-sm ${
+                            diagnosticResult.diagnosis.issue === 'success' 
+                              ? 'text-emerald-700 dark:text-emerald-400' 
+                              : 'text-amber-700 dark:text-amber-400'
+                          }`} data-testid="text-diagnosis-title">
+                            {diagnosticResult.diagnosis.title}
+                          </p>
+                          <p className="text-xs text-muted-foreground mt-1" data-testid="text-diagnosis-description">
+                            {diagnosticResult.diagnosis.description}
+                          </p>
+                          <p className={`text-xs mt-2 font-medium ${
+                            diagnosticResult.diagnosis.issue === 'success' 
+                              ? 'text-emerald-600 dark:text-emerald-400' 
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`} data-testid="text-diagnosis-recommendation">
+                            {diagnosticResult.diagnosis.recommendation}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className={`p-3 rounded-md border ${
+                        diagnosticResult.browserTest.success 
+                          ? 'bg-emerald-500/5 border-emerald-500/20' 
+                          : 'bg-red-500/5 border-red-500/20'
+                      }`}>
+                        <div className="flex items-center gap-2 mb-1">
+                          {diagnosticResult.browserTest.success ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                          ) : (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          )}
+                          <span className="text-xs font-medium">Browser Test</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {diagnosticResult.browserTest.success 
+                            ? `Success (${diagnosticResult.browserTest.duration}ms)` 
+                            : diagnosticResult.browserTest.error || 'Failed'}
+                        </p>
+                      </div>
+                      
+                      <div className={`p-3 rounded-md border ${
+                        diagnosticResult.serverTest.success 
+                          ? 'bg-emerald-500/5 border-emerald-500/20' 
+                          : 'bg-red-500/5 border-red-500/20'
+                      }`}>
+                        <div className="flex items-center gap-2 mb-1">
+                          {diagnosticResult.serverTest.success ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                          ) : (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          )}
+                          <span className="text-xs font-medium">Server Proxy Test</span>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          {diagnosticResult.serverTest.success 
+                            ? `Success - ${diagnosticResult.serverTest.statusCode} (${diagnosticResult.serverTest.duration}ms)` 
+                            : diagnosticResult.serverTest.error || `HTTP ${diagnosticResult.serverTest.statusCode}`}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}

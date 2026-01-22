@@ -6,11 +6,105 @@ export async function registerRoutes(
   httpServer: Server,
   app: Express
 ): Promise<Server> {
-  // put application routes here
-  // prefix all routes with /api
+  app.post("/api/proxy/test-connection", async (req, res) => {
+    const { serverUrl, apiToken, endpoint = "/api/agent/heartbeat" } = req.body;
 
-  // use storage to perform CRUD operations on the storage interface
-  // e.g. storage.insertUser(user) or storage.getUserByUsername(username)
+    if (!serverUrl || !apiToken) {
+      return res.status(400).json({
+        success: false,
+        error: "Missing serverUrl or apiToken",
+        errorType: "validation",
+      });
+    }
+
+    const targetUrl = `${serverUrl}${endpoint}`;
+    const startTime = Date.now();
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+
+      const response = await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiToken}`,
+        },
+        body: JSON.stringify({
+          hostname: "diagnostic-test",
+          mac_address: "00:00:00:00:00:00",
+          ip_address: "0.0.0.0",
+          timestamp: new Date().toISOString(),
+          test_mode: true,
+        }),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeout);
+      const duration = Date.now() - startTime;
+
+      let responseBody = null;
+      const contentType = response.headers.get("content-type");
+      if (contentType?.includes("application/json")) {
+        try {
+          responseBody = await response.json();
+        } catch {
+          responseBody = null;
+        }
+      } else {
+        responseBody = await response.text();
+      }
+
+      res.json({
+        success: response.ok,
+        statusCode: response.status,
+        statusText: response.statusText,
+        duration,
+        responseBody,
+        errorType: response.ok ? null : getErrorType(response.status),
+        headers: Object.fromEntries(response.headers.entries()),
+      });
+    } catch (error: any) {
+      const duration = Date.now() - startTime;
+
+      if (error.name === "AbortError") {
+        return res.json({
+          success: false,
+          error: "Request timed out after 10 seconds",
+          errorType: "timeout",
+          duration,
+        });
+      }
+
+      const errorMessage = error.message || "Unknown error";
+      let errorType = "network";
+
+      if (errorMessage.includes("ENOTFOUND") || errorMessage.includes("getaddrinfo")) {
+        errorType = "dns";
+      } else if (errorMessage.includes("ECONNREFUSED")) {
+        errorType = "connection_refused";
+      } else if (errorMessage.includes("ETIMEDOUT")) {
+        errorType = "timeout";
+      } else if (errorMessage.includes("certificate") || errorMessage.includes("SSL")) {
+        errorType = "ssl";
+      }
+
+      res.json({
+        success: false,
+        error: errorMessage,
+        errorType,
+        duration,
+      });
+    }
+  });
 
   return httpServer;
+}
+
+function getErrorType(statusCode: number): string {
+  if (statusCode === 401 || statusCode === 403) return "auth";
+  if (statusCode === 404) return "not_found";
+  if (statusCode >= 500) return "server_error";
+  if (statusCode >= 400) return "client_error";
+  return "unknown";
 }
