@@ -33,11 +33,17 @@ import {
   Plug,
   AlertTriangle,
   ShieldAlert,
-  WifiOff
+  WifiOff,
+  ChevronRight,
+  ChevronLeft,
+  User,
+  Zap,
+  Check
 } from "lucide-react";
 import type { AgentStatus, Device, ApiLogEntry } from "@/lib/types";
 
 type ConnectionStatus = 'untested' | 'testing' | 'connected' | 'error';
+type WizardStep = 1 | 2 | 3;
 
 interface ApiError {
   type: 'network' | 'timeout' | 'auth' | 'server' | 'parse' | 'unknown';
@@ -69,6 +75,12 @@ interface DiagnosticResult {
     recommendation: string;
   };
 }
+
+const steps = [
+  { number: 1 as WizardStep, title: 'Connect', description: 'API Configuration', icon: Plug },
+  { number: 2 as WizardStep, title: 'Identity', description: 'Agent Setup', icon: User },
+  { number: 3 as WizardStep, title: 'Operate', description: 'Send Requests', icon: Zap },
+];
 
 function parseApiError(error: unknown, response?: Response): ApiError {
   if (error instanceof TypeError) {
@@ -211,8 +223,67 @@ const deviceTypes = [
   { value: 'other', label: 'Other', icon: Cpu },
 ];
 
+function Stepper({ currentStep, onStepClick, connectionVerified }: { 
+  currentStep: WizardStep; 
+  onStepClick: (step: WizardStep) => void;
+  connectionVerified: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-center gap-2 py-4" data-testid="wizard-stepper">
+      {steps.map((step, index) => {
+        const isActive = currentStep === step.number;
+        const isCompleted = currentStep > step.number || (step.number === 1 && connectionVerified && currentStep > 1);
+        const isClickable = step.number === 1 || (step.number === 2 && connectionVerified) || (step.number === 3 && connectionVerified);
+        const StepIcon = step.icon;
+        
+        return (
+          <div key={step.number} className="flex items-center">
+            <button
+              onClick={() => isClickable && onStepClick(step.number)}
+              disabled={!isClickable}
+              className={`flex items-center gap-3 px-4 py-2 rounded-lg transition-all ${
+                isActive 
+                  ? 'bg-primary text-primary-foreground' 
+                  : isCompleted
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover-elevate cursor-pointer'
+                  : isClickable
+                  ? 'bg-muted text-muted-foreground hover-elevate cursor-pointer'
+                  : 'bg-muted/50 text-muted-foreground/50 cursor-not-allowed'
+              }`}
+              data-testid={`step-${step.number}`}
+            >
+              <div className={`flex items-center justify-center w-8 h-8 rounded-full ${
+                isActive 
+                  ? 'bg-primary-foreground/20' 
+                  : isCompleted 
+                  ? 'bg-emerald-500/20' 
+                  : 'bg-muted-foreground/10'
+              }`}>
+                {isCompleted ? (
+                  <Check className="w-4 h-4" />
+                ) : (
+                  <StepIcon className="w-4 h-4" />
+                )}
+              </div>
+              <div className="text-left hidden sm:block">
+                <div className="text-sm font-medium">{step.title}</div>
+                <div className="text-xs opacity-70">{step.description}</div>
+              </div>
+            </button>
+            {index < steps.length - 1 && (
+              <ChevronRight className="w-5 h-5 mx-2 text-muted-foreground/50" />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function AgentSimulator() {
   const { toast } = useToast();
+  
+  const [currentStep, setCurrentStep] = useState<WizardStep>(1);
   
   const apiConfigForm = useForm<ApiConfigFormData>({
     resolver: zodResolver(apiConfigSchema),
@@ -261,12 +332,14 @@ export default function AgentSimulator() {
   const apiConfig = apiConfigForm.watch();
   const agentIdentity = agentIdentityForm.watch();
   const isConfigured = apiConfig.serverUrl && apiConfig.apiToken;
+  const connectionVerified = connectionStatus === 'connected';
   
   const testConnectionMutation = useMutation({
     mutationFn: async () => {
       const startTime = Date.now();
       setConnectionStatus('testing');
       setLastConnectionError(null);
+      setDiagnosticResult(null);
       
       addLog({
         method: 'POST',
@@ -299,30 +372,28 @@ export default function AgentSimulator() {
       const duration = Date.now() - startTime;
       
       if (!response.ok) {
-        const data = await safeParseJson(response);
-        const apiError = parseApiError(new Error((data as any)?.message || `HTTP ${response.status}`), response);
-        throw { ...apiError, duration, statusCode: response.status };
+        const apiError = parseApiError(null, response);
+        throw apiError;
       }
       
-      return { response, duration };
+      return { duration, statusCode: response.status };
     },
-    onSuccess: ({ response, duration }) => {
+    onSuccess: (data) => {
       setConnectionStatus('connected');
-      setLastConnectionError(null);
       addLog({
         method: 'POST',
         endpoint: '/api/agent/heartbeat',
         status: 'success',
-        statusCode: response.status,
-        message: 'Connection successful - server reachable and token valid',
-        duration,
+        statusCode: data.statusCode,
+        message: 'Connection successful',
+        duration: data.duration,
       });
       toast({
-        title: "Connection Successful",
-        description: "The server is reachable and your token is valid.",
+        title: "Connection Verified",
+        description: "Successfully connected to the API server. You can proceed to the next step.",
       });
     },
-    onError: (error: ApiError & { duration?: number; statusCode?: number }) => {
+    onError: (error: ApiError) => {
       setConnectionStatus('error');
       setLastConnectionError(error);
       addLog({
@@ -330,12 +401,11 @@ export default function AgentSimulator() {
         endpoint: '/api/agent/heartbeat',
         status: 'error',
         statusCode: error.statusCode,
-        message: `${error.message}${error.details ? ` - ${error.details}` : ''}`,
-        duration: error.duration,
+        message: error.message,
       });
       toast({
-        title: error.message,
-        description: error.details || "Connection test failed.",
+        title: "Connection Failed",
+        description: error.message,
         variant: "destructive",
       });
     },
@@ -376,41 +446,41 @@ export default function AgentSimulator() {
       const data = await safeParseJson(response);
       
       if (!response.ok) {
-        const apiError = parseApiError(new Error((data as any)?.message || `HTTP ${response.status}`), response);
-        throw { ...apiError, duration, statusCode: response.status };
+        const apiError = parseApiError(null, response);
+        throw apiError;
       }
       
-      return { response, data, duration };
+      return { data, duration, statusCode: response.status };
     },
-    onSuccess: ({ response, data, duration }) => {
-      const newStatus = (data as any)?.status || 'ok';
+    onSuccess: (result) => {
+      const data = result.data as { status?: string };
+      const newStatus = data?.status as AgentStatus || 'ok';
       setAgentStatus(newStatus);
       addLog({
         method: 'POST',
         endpoint: '/api/agent/heartbeat',
         status: 'success',
-        statusCode: response.status,
-        message: `Status: ${newStatus}`,
-        duration,
+        statusCode: result.statusCode,
+        message: `Heartbeat sent successfully. Status: ${newStatus}`,
+        duration: result.duration,
       });
       toast({
         title: "Heartbeat Sent",
         description: `Agent status: ${newStatus}`,
       });
     },
-    onError: (error: ApiError & { duration?: number; statusCode?: number }) => {
+    onError: (error: ApiError) => {
       setAgentStatus('error');
       addLog({
         method: 'POST',
         endpoint: '/api/agent/heartbeat',
         status: 'error',
         statusCode: error.statusCode,
-        message: `${error.message}${error.details ? ` - ${error.details}` : ''}`,
-        duration: error.duration,
+        message: error.message,
       });
       toast({
-        title: error.message,
-        description: error.details || "Heartbeat failed.",
+        title: "Heartbeat Failed",
+        description: error.message,
         variant: "destructive",
       });
     },
@@ -453,92 +523,55 @@ export default function AgentSimulator() {
       }
       
       const duration = Date.now() - startTime;
-      const data = await safeParseJson(response);
       
       if (!response.ok) {
-        const apiError = parseApiError(new Error((data as any)?.message || `HTTP ${response.status}`), response);
-        throw { ...apiError, duration, statusCode: response.status };
+        const apiError = parseApiError(null, response);
+        throw apiError;
       }
       
-      return { response, data, duration };
+      return { duration, statusCode: response.status, deviceCount: devices.length };
     },
-    onSuccess: ({ response, duration }) => {
+    onSuccess: (result) => {
       addLog({
         method: 'POST',
         endpoint: '/api/agent/devices',
         status: 'success',
-        statusCode: response.status,
-        message: `Synced ${devices.length} device(s)`,
-        duration,
+        statusCode: result.statusCode,
+        message: `Successfully synced ${result.deviceCount} device(s)`,
+        duration: result.duration,
       });
       toast({
         title: "Devices Synced",
-        description: `Successfully synced ${devices.length} device(s).`,
+        description: `${result.deviceCount} device(s) synced successfully.`,
       });
     },
-    onError: (error: ApiError & { duration?: number; statusCode?: number }) => {
+    onError: (error: ApiError) => {
       addLog({
         method: 'POST',
         endpoint: '/api/agent/devices',
         status: 'error',
         statusCode: error.statusCode,
-        message: `${error.message}${error.details ? ` - ${error.details}` : ''}`,
-        duration: error.duration,
+        message: error.message,
       });
       toast({
-        title: error.message,
-        description: error.details || "Sync failed.",
+        title: "Device Sync Failed",
+        description: error.message,
         variant: "destructive",
       });
     },
   });
   
-  const testConnection = async () => {
-    const isValid = await apiConfigForm.trigger();
-    
-    if (!isValid) {
-      toast({
-        title: "Validation Error",
-        description: "Please fix the form errors before testing connection.",
-        variant: "destructive",
-      });
-      return;
-    }
-    
-    if (!apiConfig.serverUrl || !apiConfig.apiToken) {
-      toast({
-        title: "Configuration Required",
-        description: "Please enter both server URL and API token first.",
-        variant: "destructive",
-      });
-      return;
-    }
-    
-    testConnectionMutation.mutate();
-  };
-
   const runDiagnostics = async () => {
-    const isValid = await apiConfigForm.trigger();
-    
-    if (!isValid || !apiConfig.serverUrl || !apiConfig.apiToken) {
-      toast({
-        title: "Configuration Required",
-        description: "Please enter valid server URL and API token first.",
-        variant: "destructive",
-      });
-      return;
-    }
-
     setIsDiagnosing(true);
     setDiagnosticResult(null);
-
+    
     addLog({
       method: 'POST',
       endpoint: '/api/agent/heartbeat',
       status: 'pending',
       message: 'Running diagnostics (browser test)...',
     });
-
+    
     let browserResult: DiagnosticResult['browserTest'] = { success: false };
     const browserStartTime = Date.now();
     
@@ -562,19 +595,15 @@ export default function AgentSimulator() {
         errorType: response.ok ? undefined : (response.status === 401 || response.status === 403 ? 'auth' : 'http'),
         duration: Date.now() - browserStartTime,
       };
-      
-      if (!response.ok) {
-        browserResult.error = `HTTP ${response.status}`;
-      }
     } catch (error: any) {
       browserResult = {
         success: false,
-        error: error.message || 'Network error',
+        error: error.message || 'Browser request failed',
         errorType: error.name === 'AbortError' ? 'timeout' : 'network',
         duration: Date.now() - browserStartTime,
       };
     }
-
+    
     addLog({
       method: 'POST',
       endpoint: '/api/agent/heartbeat',
@@ -582,7 +611,7 @@ export default function AgentSimulator() {
       message: `Browser test: ${browserResult.success ? 'Success' : browserResult.error || 'Failed'}`,
       duration: browserResult.duration,
     });
-
+    
     addLog({
       method: 'POST',
       endpoint: '/api/proxy/test-connection',
@@ -627,97 +656,93 @@ export default function AgentSimulator() {
       endpoint: '/api/proxy/test-connection',
       status: serverResult.success ? 'success' : 'error',
       statusCode: serverResult.statusCode,
-      message: serverResult.success 
-        ? `Server proxy test: Success (${serverResult.statusCode})` 
-        : `Server proxy test: ${serverResult.error || `HTTP ${serverResult.statusCode}`}`,
+      message: `Server proxy test: ${serverResult.success ? 'Success' : serverResult.error || `HTTP ${serverResult.statusCode}`}`,
       duration: serverResult.duration,
     });
-
-    const diagnosis = analyzeDiagnosis(browserResult, serverResult);
-
-    setDiagnosticResult({ browserTest: browserResult, serverTest: serverResult, diagnosis });
-    setIsDiagnosing(false);
-
-    addLog({
-      method: 'INFO',
-      endpoint: 'diagnostics',
-      status: diagnosis.issue === 'success' ? 'success' : 'error',
-      message: `Diagnosis: ${diagnosis.title}`,
+    
+    const diagnosis = diagnoseProblem(browserResult, serverResult);
+    
+    setDiagnosticResult({
+      browserTest: browserResult,
+      serverTest: serverResult,
+      diagnosis,
     });
+    
+    setIsDiagnosing(false);
   };
-
-  function analyzeDiagnosis(
-    browser: DiagnosticResult['browserTest'], 
+  
+  function diagnoseProblem(
+    browser: DiagnosticResult['browserTest'],
     server: DiagnosticResult['serverTest']
   ): DiagnosticResult['diagnosis'] {
     if (browser.success && server.success) {
       return {
         issue: 'success',
-        title: 'Connection Successful',
-        description: 'Both browser and server tests passed. Your configuration is correct.',
-        recommendation: 'You can now use all features of the Agent Simulator.',
+        title: 'Connection Working',
+        description: 'Both browser and server tests succeeded. The connection is working properly.',
+        recommendation: 'You can proceed to use the API.',
       };
     }
-
+    
     if (!browser.success && server.success) {
       return {
         issue: 'cors',
         title: 'CORS Issue Detected',
-        description: 'The server is reachable and responded successfully, but the browser blocked the request due to CORS (Cross-Origin Resource Sharing) policy.',
-        recommendation: 'Configure your API server to include CORS headers: Access-Control-Allow-Origin, Access-Control-Allow-Headers, and Access-Control-Allow-Methods.',
+        description: 'The browser is blocked by CORS policy, but the server can reach the API. The target API server needs to add CORS headers.',
+        recommendation: 'Ask the API administrator to add "Access-Control-Allow-Origin" headers for your domain, or use a CORS proxy.',
       };
     }
-
-    if (server.errorType === 'auth') {
-      return {
-        issue: 'auth',
-        title: 'Authentication Failed',
-        description: `The server returned ${server.statusCode} - your API token is invalid or expired.`,
-        recommendation: 'Check that your API token is correct and has not expired. Generate a new token if needed.',
-      };
-    }
-
-    if (server.errorType === 'not_found') {
-      return {
-        issue: 'not_found',
-        title: 'Endpoint Not Found',
-        description: 'The server returned 404 - the API endpoint does not exist at this URL.',
-        recommendation: 'Verify the server URL is correct. The API should have a /api/agent/heartbeat endpoint.',
-      };
-    }
-
+    
     if (server.errorType === 'dns') {
       return {
         issue: 'dns',
         title: 'DNS Resolution Failed',
-        description: 'Could not resolve the server hostname. The domain name may be incorrect or not exist.',
-        recommendation: 'Check that the server URL domain is spelled correctly and the server exists.',
+        description: `Could not resolve the hostname. The domain "${new URL(apiConfig.serverUrl).hostname}" does not exist or is unreachable.`,
+        recommendation: 'Check the server URL for typos. Make sure the domain is correct and publicly accessible.',
       };
     }
-
-    if (server.errorType === 'connection_refused') {
-      return {
-        issue: 'network',
-        title: 'Connection Refused',
-        description: 'The server actively refused the connection. It may be offline or not listening on the expected port.',
-        recommendation: 'Verify the server is running and accepting connections on the specified port.',
-      };
-    }
-
+    
     if (server.errorType === 'ssl') {
       return {
         issue: 'ssl',
         title: 'SSL/TLS Error',
-        description: 'There was a certificate or SSL handshake error connecting to the server.',
-        recommendation: 'Ensure the server has a valid SSL certificate, or try using http:// instead of https://.',
+        description: 'The server has an invalid or expired SSL certificate.',
+        recommendation: 'Check that the server has a valid HTTPS certificate. Try using http:// instead if the server supports it.',
       };
     }
-
+    
+    if (server.errorType === 'auth') {
+      return {
+        issue: 'auth',
+        title: 'Authentication Failed',
+        description: `The server returned ${server.statusCode} - the API token is invalid, expired, or lacks permissions.`,
+        recommendation: 'Check your API token. Make sure it has not expired and has the correct permissions.',
+      };
+    }
+    
+    if (server.errorType === 'not_found') {
+      return {
+        issue: 'not_found',
+        title: 'Endpoint Not Found',
+        description: `The server returned 404 - the API endpoint "/api/agent/heartbeat" does not exist at this server.`,
+        recommendation: 'Verify the server URL is correct. The server may use a different API path.',
+      };
+    }
+    
+    if (server.errorType === 'connection_refused') {
+      return {
+        issue: 'network',
+        title: 'Connection Refused',
+        description: 'The server is not accepting connections. It may be offline or blocking requests.',
+        recommendation: 'Check if the server is running and accessible from the internet.',
+      };
+    }
+    
     if (server.errorType === 'timeout') {
       return {
         issue: 'timeout',
-        title: 'Request Timeout',
-        description: 'The server took too long to respond (over 10 seconds).',
+        title: 'Connection Timed Out',
+        description: 'The server did not respond within the timeout period.',
         recommendation: 'The server may be overloaded or unreachable. Try again later or check the server status.',
       };
     }
@@ -756,6 +781,22 @@ export default function AgentSimulator() {
       recommendation: 'Check the server URL and ensure the server is running.',
     };
   }
+  
+  const testConnection = async () => {
+    const isValid = await apiConfigForm.trigger();
+    if (!isValid) {
+      return;
+    }
+    if (!isConfigured) {
+      toast({
+        title: "Configuration Required",
+        description: "Please enter both the server URL and API token.",
+        variant: "destructive",
+      });
+      return;
+    }
+    testConnectionMutation.mutate();
+  };
   
   const sendHeartbeat = () => {
     if (!isConfigured) {
@@ -823,6 +864,37 @@ export default function AgentSimulator() {
     });
   };
   
+  const goToNextStep = async () => {
+    if (currentStep === 1 && !connectionVerified) {
+      toast({
+        title: "Connection Required",
+        description: "Please test and verify the connection before proceeding.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (currentStep === 2) {
+      const isValid = await agentIdentityForm.trigger();
+      if (!isValid) {
+        toast({
+          title: "Validation Error",
+          description: "Please fill in all required identity fields.",
+          variant: "destructive",
+        });
+        return;
+      }
+    }
+    if (currentStep < 3) {
+      setCurrentStep((currentStep + 1) as WizardStep);
+    }
+  };
+  
+  const goToPreviousStep = () => {
+    if (currentStep > 1) {
+      setCurrentStep((currentStep - 1) as WizardStep);
+    }
+  };
+  
   const getStatusBadge = (status: AgentStatus, prefix: string = 'status') => {
     switch (status) {
       case 'idle':
@@ -864,534 +936,622 @@ export default function AgentSimulator() {
               </div>
             </div>
             <div className="flex items-center gap-3" data-testid="status-container">
-              {getStatusBadge(agentStatus, 'header-status')}
+              {connectionVerified && (
+                <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25">
+                  <CheckCircle2 className="h-3 w-3" /> Connected
+                </Badge>
+              )}
+              {currentStep === 3 && getStatusBadge(agentStatus, 'header-status')}
             </div>
           </div>
         </div>
       </div>
       
-      <div className="container mx-auto px-4 py-6">
+      <div className="container mx-auto px-4 py-4">
+        <Stepper 
+          currentStep={currentStep} 
+          onStepClick={setCurrentStep}
+          connectionVerified={connectionVerified}
+        />
+      </div>
+      
+      <div className="container mx-auto px-4 pb-6">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
-            <Card>
-              <CardHeader className="pb-4">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <Settings className="h-5 w-5 text-muted-foreground" />
-                    <CardTitle className="text-lg">API Configuration</CardTitle>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={testConnection}
-                    disabled={testConnectionMutation.isPending || !apiConfig.serverUrl || !apiConfig.apiToken}
-                    data-testid="button-test-connection"
-                  >
-                    {testConnectionMutation.isPending ? (
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    ) : (
-                      <Plug className="h-4 w-4 mr-2" />
-                    )}
-                    Test Connection
-                  </Button>
-                </div>
-                <CardDescription>Configure the NetworkCloud API connection. Note: The target server must have CORS enabled for cross-origin requests to work.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <Form {...apiConfigForm}>
-                  <form className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <FormField
-                      control={apiConfigForm.control}
-                      name="serverUrl"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Server URL</FormLabel>
-                          <FormControl>
-                            <Input
-                              {...field}
-                              data-testid="input-server-url"
-                              placeholder="https://api.networkcloud.example.com"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={apiConfigForm.control}
-                      name="apiToken"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>API Token</FormLabel>
-                          <FormControl>
-                            <Input
-                              {...field}
-                              data-testid="input-api-token"
-                              type="password"
-                              placeholder="Enter your API token"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </form>
-                </Form>
-                
-                {connectionStatus !== 'untested' && (
-                  <div 
-                    className={`p-3 rounded-md border ${
-                      connectionStatus === 'connected' 
-                        ? 'bg-emerald-500/10 border-emerald-500/30' 
-                        : connectionStatus === 'error'
-                        ? 'bg-red-500/10 border-red-500/30'
-                        : 'bg-muted border-border'
-                    }`}
-                    data-testid="connection-status-panel"
-                  >
-                    <div className="flex items-start gap-3">
-                      {connectionStatus === 'testing' && (
-                        <>
-                          <Loader2 className="h-5 w-5 text-muted-foreground animate-spin shrink-0 mt-0.5" />
-                          <div>
-                            <p className="font-medium text-sm">Testing connection...</p>
-                            <p className="text-xs text-muted-foreground">Checking server availability and token validity</p>
-                          </div>
-                        </>
-                      )}
-                      {connectionStatus === 'connected' && (
-                        <>
-                          <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
-                          <div>
-                            <p className="font-medium text-sm text-emerald-700 dark:text-emerald-400" data-testid="text-connection-success">Connection Successful</p>
-                            <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80">Server is reachable and API token is valid</p>
-                          </div>
-                        </>
-                      )}
-                      {connectionStatus === 'error' && lastConnectionError && (
-                        <>
-                          {lastConnectionError.type === 'auth' ? (
-                            <ShieldAlert className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
-                          ) : lastConnectionError.type === 'network' ? (
-                            <WifiOff className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
-                          ) : lastConnectionError.type === 'timeout' ? (
-                            <Clock className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
-                          ) : (
-                            <AlertTriangle className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
-                          )}
-                          <div className="flex-1">
-                            <p className="font-medium text-sm text-red-700 dark:text-red-400" data-testid="text-connection-error">
-                              {lastConnectionError.message}
-                              {lastConnectionError.statusCode && ` (${lastConnectionError.statusCode})`}
-                            </p>
-                            {lastConnectionError.details && (
-                              <p className="text-xs text-red-600/80 dark:text-red-400/80 mt-0.5" data-testid="text-connection-error-details">
-                                {lastConnectionError.details}
-                              </p>
-                            )}
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={runDiagnostics}
-                              disabled={isDiagnosing}
-                              className="mt-2"
-                              data-testid="button-run-diagnostics"
-                            >
-                              {isDiagnosing ? (
-                                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                              ) : (
-                                <Activity className="h-4 w-4 mr-2" />
-                              )}
-                              Run Diagnostics
-                            </Button>
-                          </div>
-                        </>
-                      )}
+            {currentStep === 1 && (
+              <Card>
+                <CardHeader className="pb-4">
+                  <div className="flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <Settings className="h-5 w-5 text-muted-foreground" />
+                      <CardTitle className="text-lg">Step 1: Connect to API</CardTitle>
                     </div>
+                    {connectionVerified && (
+                      <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25">
+                        <CheckCircle2 className="h-3 w-3" /> Verified
+                      </Badge>
+                    )}
                   </div>
-                )}
-                
-                {isDiagnosing && (
-                  <div className="p-4 rounded-md border bg-muted" data-testid="diagnostics-running-panel">
-                    <div className="flex items-center gap-3">
-                      <Loader2 className="h-5 w-5 animate-spin text-primary" />
-                      <div>
-                        <p className="font-medium text-sm">Running Diagnostics...</p>
-                        <p className="text-xs text-muted-foreground">Testing both browser and server connections to identify the issue</p>
+                  <CardDescription>Enter your NetworkCloud API credentials and test the connection. Note: The target server must have CORS enabled for cross-origin requests to work.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <Form {...apiConfigForm}>
+                    <form className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <FormField
+                        control={apiConfigForm.control}
+                        name="serverUrl"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Server URL</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                data-testid="input-server-url"
+                                placeholder="https://api.networkcloud.example.com"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={apiConfigForm.control}
+                        name="apiToken"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>API Token</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                data-testid="input-api-token"
+                                type="password"
+                                placeholder="Enter your API token"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </form>
+                  </Form>
+                  
+                  <div className="flex items-center gap-3">
+                    <Button
+                      onClick={testConnection}
+                      disabled={testConnectionMutation.isPending || !apiConfig.serverUrl || !apiConfig.apiToken}
+                      data-testid="button-test-connection"
+                    >
+                      {testConnectionMutation.isPending ? (
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      ) : (
+                        <Plug className="h-4 w-4 mr-2" />
+                      )}
+                      Test Connection
+                    </Button>
+                  </div>
+                  
+                  {connectionStatus !== 'untested' && (
+                    <div 
+                      className={`p-3 rounded-md border ${
+                        connectionStatus === 'connected' 
+                          ? 'bg-emerald-500/10 border-emerald-500/30' 
+                          : connectionStatus === 'error'
+                          ? 'bg-red-500/10 border-red-500/30'
+                          : 'bg-muted border-border'
+                      }`}
+                      data-testid="connection-status-panel"
+                    >
+                      <div className="flex items-start gap-3">
+                        {connectionStatus === 'testing' && (
+                          <>
+                            <Loader2 className="h-5 w-5 text-muted-foreground animate-spin shrink-0 mt-0.5" />
+                            <div>
+                              <p className="font-medium text-sm">Testing connection...</p>
+                              <p className="text-xs text-muted-foreground">Checking server availability and token validity</p>
+                            </div>
+                          </>
+                        )}
+                        {connectionStatus === 'connected' && (
+                          <>
+                            <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
+                            <div>
+                              <p className="font-medium text-sm text-emerald-700 dark:text-emerald-400" data-testid="text-connection-success">Connection Verified!</p>
+                              <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80">Server is reachable and API token is valid. Click "Next" to continue.</p>
+                            </div>
+                          </>
+                        )}
+                        {connectionStatus === 'error' && lastConnectionError && (
+                          <>
+                            {lastConnectionError.type === 'auth' ? (
+                              <ShieldAlert className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                            ) : lastConnectionError.type === 'network' ? (
+                              <WifiOff className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                            ) : lastConnectionError.type === 'timeout' ? (
+                              <Clock className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                            ) : (
+                              <AlertTriangle className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                            )}
+                            <div className="flex-1">
+                              <p className="font-medium text-sm text-red-700 dark:text-red-400" data-testid="text-connection-error">
+                                {lastConnectionError.message}
+                                {lastConnectionError.statusCode && ` (${lastConnectionError.statusCode})`}
+                              </p>
+                              {lastConnectionError.details && (
+                                <p className="text-xs text-red-600/80 dark:text-red-400/80 mt-0.5" data-testid="text-connection-error-details">
+                                  {lastConnectionError.details}
+                                </p>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={runDiagnostics}
+                                disabled={isDiagnosing}
+                                className="mt-2"
+                                data-testid="button-run-diagnostics"
+                              >
+                                {isDiagnosing ? (
+                                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                                ) : (
+                                  <Activity className="h-4 w-4 mr-2" />
+                                )}
+                                Run Diagnostics
+                              </Button>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
-                  </div>
-                )}
-                
-                {diagnosticResult && !isDiagnosing && (
-                  <div className="space-y-3" data-testid="diagnostics-result-panel">
-                    <div className={`p-4 rounded-md border ${
-                      diagnosticResult.diagnosis.issue === 'success' 
-                        ? 'bg-emerald-500/10 border-emerald-500/30' 
-                        : 'bg-amber-500/10 border-amber-500/30'
-                    }`}>
-                      <div className="flex items-start gap-3">
-                        {diagnosticResult.diagnosis.issue === 'success' ? (
-                          <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
-                        ) : diagnosticResult.diagnosis.issue === 'cors' ? (
-                          <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-                        ) : diagnosticResult.diagnosis.issue === 'auth' ? (
-                          <ShieldAlert className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-                        ) : (
-                          <XCircle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-                        )}
-                        <div className="flex-1">
-                          <p className={`font-medium text-sm ${
-                            diagnosticResult.diagnosis.issue === 'success' 
-                              ? 'text-emerald-700 dark:text-emerald-400' 
-                              : 'text-amber-700 dark:text-amber-400'
-                          }`} data-testid="text-diagnosis-title">
-                            {diagnosticResult.diagnosis.title}
-                          </p>
-                          <p className="text-xs text-muted-foreground mt-1" data-testid="text-diagnosis-description">
-                            {diagnosticResult.diagnosis.description}
-                          </p>
-                          <p className={`text-xs mt-2 font-medium ${
-                            diagnosticResult.diagnosis.issue === 'success' 
-                              ? 'text-emerald-600 dark:text-emerald-400' 
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`} data-testid="text-diagnosis-recommendation">
-                            {diagnosticResult.diagnosis.recommendation}
+                  )}
+                  
+                  {isDiagnosing && (
+                    <div className="p-4 rounded-md border bg-muted" data-testid="diagnostics-running-panel">
+                      <div className="flex items-center gap-3">
+                        <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                        <div>
+                          <p className="font-medium text-sm">Running Diagnostics...</p>
+                          <p className="text-xs text-muted-foreground">Testing both browser and server connections to identify the issue</p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  
+                  {diagnosticResult && !isDiagnosing && (
+                    <div className="space-y-3" data-testid="diagnostics-result-panel">
+                      <div className={`p-4 rounded-md border ${
+                        diagnosticResult.diagnosis.issue === 'success' 
+                          ? 'bg-emerald-500/10 border-emerald-500/30' 
+                          : 'bg-amber-500/10 border-amber-500/30'
+                      }`}>
+                        <div className="flex items-start gap-3">
+                          {diagnosticResult.diagnosis.issue === 'success' ? (
+                            <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
+                          ) : diagnosticResult.diagnosis.issue === 'cors' ? (
+                            <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                          ) : diagnosticResult.diagnosis.issue === 'auth' ? (
+                            <ShieldAlert className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                          ) : (
+                            <XCircle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+                          )}
+                          <div className="flex-1">
+                            <p className={`font-medium text-sm ${
+                              diagnosticResult.diagnosis.issue === 'success' 
+                                ? 'text-emerald-700 dark:text-emerald-400' 
+                                : 'text-amber-700 dark:text-amber-400'
+                            }`} data-testid="text-diagnosis-title">
+                              {diagnosticResult.diagnosis.title}
+                            </p>
+                            <p className="text-xs text-muted-foreground mt-1" data-testid="text-diagnosis-description">
+                              {diagnosticResult.diagnosis.description}
+                            </p>
+                            <p className={`text-xs mt-2 font-medium ${
+                              diagnosticResult.diagnosis.issue === 'success' 
+                                ? 'text-emerald-600 dark:text-emerald-400' 
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`} data-testid="text-diagnosis-recommendation">
+                              {diagnosticResult.diagnosis.recommendation}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                      
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className={`p-3 rounded-md border ${
+                          diagnosticResult.browserTest.success 
+                            ? 'bg-emerald-500/5 border-emerald-500/20' 
+                            : 'bg-red-500/5 border-red-500/20'
+                        }`}>
+                          <div className="flex items-center gap-2 mb-1">
+                            {diagnosticResult.browserTest.success ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-red-500" />
+                            )}
+                            <span className="text-xs font-medium">Browser Test</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {diagnosticResult.browserTest.success 
+                              ? `Success (${diagnosticResult.browserTest.duration}ms)` 
+                              : diagnosticResult.browserTest.error || 'Failed'}
                           </p>
                         </div>
+                        
+                        <div className={`p-3 rounded-md border ${
+                          diagnosticResult.serverTest.success 
+                            ? 'bg-emerald-500/5 border-emerald-500/20' 
+                            : 'bg-red-500/5 border-red-500/20'
+                        }`}>
+                          <div className="flex items-center gap-2 mb-1">
+                            {diagnosticResult.serverTest.success ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                            ) : (
+                              <XCircle className="h-4 w-4 text-red-500" />
+                            )}
+                            <span className="text-xs font-medium">Server Proxy Test</span>
+                          </div>
+                          <p className="text-xs text-muted-foreground">
+                            {diagnosticResult.serverTest.success 
+                              ? `Success - ${diagnosticResult.serverTest.statusCode} (${diagnosticResult.serverTest.duration}ms)` 
+                              : diagnosticResult.serverTest.error || `HTTP ${diagnosticResult.serverTest.statusCode}`}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  
+                  <Separator />
+                  
+                  <div className="flex justify-end">
+                    <Button
+                      onClick={goToNextStep}
+                      disabled={!connectionVerified}
+                      data-testid="button-next-step-1"
+                    >
+                      Next: Configure Identity
+                      <ChevronRight className="h-4 w-4 ml-2" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+            
+            {currentStep === 2 && (
+              <Card>
+                <CardHeader className="pb-4">
+                  <div className="flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <Server className="h-5 w-5 text-muted-foreground" />
+                      <CardTitle className="text-lg">Step 2: Agent Identity</CardTitle>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={regenerateIdentity}
+                      data-testid="button-regenerate-identity"
+                    >
+                      <RefreshCw className="h-4 w-4 mr-2" />
+                      Regenerate
+                    </Button>
+                  </div>
+                  <CardDescription>Configure the fake agent identity for testing. These values will be sent with heartbeat requests.</CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <Form {...agentIdentityForm}>
+                    <form className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <FormField
+                        control={agentIdentityForm.control}
+                        name="hostname"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Hostname</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                data-testid="input-hostname"
+                                placeholder="agent-001"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={agentIdentityForm.control}
+                        name="macAddress"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>MAC Address</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                data-testid="input-mac-address"
+                                placeholder="00:00:00:00:00:00"
+                                className="font-mono text-sm"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={agentIdentityForm.control}
+                        name="ipAddress"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>IP Address</FormLabel>
+                            <FormControl>
+                              <Input
+                                {...field}
+                                data-testid="input-ip-address"
+                                placeholder="192.168.1.100"
+                                className="font-mono text-sm"
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </form>
+                  </Form>
+                  
+                  <Separator />
+                  
+                  <div className="flex justify-between">
+                    <Button
+                      variant="outline"
+                      onClick={goToPreviousStep}
+                      data-testid="button-prev-step-2"
+                    >
+                      <ChevronLeft className="h-4 w-4 mr-2" />
+                      Back
+                    </Button>
+                    <Button
+                      onClick={goToNextStep}
+                      data-testid="button-next-step-2"
+                    >
+                      Next: Start Testing
+                      <ChevronRight className="h-4 w-4 ml-2" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+            
+            {currentStep === 3 && (
+              <>
+                <Card>
+                  <CardHeader className="pb-4">
+                    <div className="flex items-center justify-between gap-4 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <Heart className="h-5 w-5 text-muted-foreground" />
+                        <CardTitle className="text-lg">Step 3: Send Requests</CardTitle>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm text-muted-foreground">Agent Status:</span>
+                        {getStatusBadge(agentStatus, 'agent-status')}
+                      </div>
+                    </div>
+                    <CardDescription>Send heartbeat requests and manage devices</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="p-4 bg-muted/50 rounded-md">
+                      <div className="flex items-center justify-between gap-4 flex-wrap">
+                        <div>
+                          <p className="font-medium text-sm">Agent: {agentIdentity.hostname}</p>
+                          <p className="text-xs text-muted-foreground font-mono">{agentIdentity.macAddress} | {agentIdentity.ipAddress}</p>
+                        </div>
+                        <Button
+                          onClick={sendHeartbeat}
+                          disabled={heartbeatMutation.isPending}
+                          data-testid="button-send-heartbeat"
+                        >
+                          {heartbeatMutation.isPending ? (
+                            <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                          ) : (
+                            <Heart className="h-4 w-4 mr-2" />
+                          )}
+                          Send Heartbeat
+                        </Button>
                       </div>
                     </div>
                     
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <div className={`p-3 rounded-md border ${
-                        diagnosticResult.browserTest.success 
-                          ? 'bg-emerald-500/5 border-emerald-500/20' 
-                          : 'bg-red-500/5 border-red-500/20'
-                      }`}>
-                        <div className="flex items-center gap-2 mb-1">
-                          {diagnosticResult.browserTest.success ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                          ) : (
-                            <XCircle className="h-4 w-4 text-red-500" />
-                          )}
-                          <span className="text-xs font-medium">Browser Test</span>
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {diagnosticResult.browserTest.success 
-                            ? `Success (${diagnosticResult.browserTest.duration}ms)` 
-                            : diagnosticResult.browserTest.error || 'Failed'}
-                        </p>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={goToPreviousStep}
+                      data-testid="button-prev-step-3"
+                    >
+                      <ChevronLeft className="h-4 w-4 mr-2" />
+                      Edit Identity
+                    </Button>
+                  </CardContent>
+                </Card>
+                
+                <Card>
+                  <CardHeader className="pb-4">
+                    <div className="flex items-center justify-between gap-4 flex-wrap">
+                      <div className="flex items-center gap-2">
+                        <Monitor className="h-5 w-5 text-muted-foreground" />
+                        <CardTitle className="text-lg">Device Management</CardTitle>
                       </div>
-                      
-                      <div className={`p-3 rounded-md border ${
-                        diagnosticResult.serverTest.success 
-                          ? 'bg-emerald-500/5 border-emerald-500/20' 
-                          : 'bg-red-500/5 border-red-500/20'
-                      }`}>
-                        <div className="flex items-center gap-2 mb-1">
-                          {diagnosticResult.serverTest.success ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                          ) : (
-                            <XCircle className="h-4 w-4 text-red-500" />
-                          )}
-                          <span className="text-xs font-medium">Server Proxy Test</span>
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {diagnosticResult.serverTest.success 
-                            ? `Success - ${diagnosticResult.serverTest.statusCode} (${diagnosticResult.serverTest.duration}ms)` 
-                            : diagnosticResult.serverTest.error || `HTTP ${diagnosticResult.serverTest.statusCode}`}
-                        </p>
-                      </div>
+                      <Button
+                        onClick={syncDevices}
+                        disabled={syncDevicesMutation.isPending || devices.length === 0}
+                        data-testid="button-sync-devices"
+                      >
+                        {syncDevicesMutation.isPending ? (
+                          <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                        ) : (
+                          <Send className="h-4 w-4 mr-2" />
+                        )}
+                        Sync Devices
+                      </Button>
                     </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-            
-            <Card>
-              <CardHeader className="pb-4">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <Server className="h-5 w-5 text-muted-foreground" />
-                    <CardTitle className="text-lg">Agent Identity</CardTitle>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={regenerateIdentity}
-                    data-testid="button-regenerate-identity"
-                  >
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                    Regenerate
-                  </Button>
-                </div>
-                <CardDescription>Configure the fake agent identity for testing</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <Form {...agentIdentityForm}>
-                  <form className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <FormField
-                      control={agentIdentityForm.control}
-                      name="hostname"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>Hostname</FormLabel>
-                          <FormControl>
-                            <Input
-                              {...field}
-                              data-testid="input-hostname"
-                              placeholder="agent-001"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={agentIdentityForm.control}
-                      name="macAddress"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>MAC Address</FormLabel>
-                          <FormControl>
-                            <Input
-                              {...field}
-                              data-testid="input-mac-address"
-                              placeholder="00:00:00:00:00:00"
-                              className="font-mono text-sm"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={agentIdentityForm.control}
-                      name="ipAddress"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>IP Address</FormLabel>
-                          <FormControl>
-                            <Input
-                              {...field}
-                              data-testid="input-ip-address"
-                              placeholder="192.168.1.100"
-                              className="font-mono text-sm"
-                            />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </form>
-                </Form>
-                
-                <Separator />
-                
-                <div className="flex items-center gap-3 flex-wrap">
-                  <Button
-                    onClick={sendHeartbeat}
-                    disabled={heartbeatMutation.isPending}
-                    data-testid="button-send-heartbeat"
-                  >
-                    {heartbeatMutation.isPending ? (
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    ) : (
-                      <Heart className="h-4 w-4 mr-2" />
-                    )}
-                    Send Heartbeat
-                  </Button>
-                  <span className="text-sm text-muted-foreground">
-                    Agent Status: {getStatusBadge(agentStatus, 'agent-status')}
-                  </span>
-                </div>
-              </CardContent>
-            </Card>
-            
-            <Card>
-              <CardHeader className="pb-4">
-                <div className="flex items-center justify-between gap-4 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <Monitor className="h-5 w-5 text-muted-foreground" />
-                    <CardTitle className="text-lg">Device Management</CardTitle>
-                  </div>
-                  <Button
-                    onClick={syncDevices}
-                    disabled={syncDevicesMutation.isPending || devices.length === 0}
-                    data-testid="button-sync-devices"
-                  >
-                    {syncDevicesMutation.isPending ? (
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4 mr-2" />
-                    )}
-                    Sync Devices
-                  </Button>
-                </div>
-                <CardDescription>Add fake devices and sync them to the server</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="p-4 bg-muted/50 rounded-md">
-                  <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground mb-4">
-                    <Plus className="h-4 w-4" />
-                    Add New Device
-                  </div>
-                  <Form {...deviceForm}>
-                    <form onSubmit={deviceForm.handleSubmit(addDevice)} className="space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        <FormField
-                          control={deviceForm.control}
-                          name="name"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="text-xs">Name</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  data-testid="input-device-name"
-                                  placeholder="Core Router 01"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={deviceForm.control}
-                          name="type"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="text-xs">Type</FormLabel>
-                              <Select value={field.value} onValueChange={field.onChange}>
-                                <FormControl>
-                                  <SelectTrigger data-testid="select-device-type">
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  {deviceTypes.map(type => (
-                                    <SelectItem key={type.value} value={type.value}>
-                                      <div className="flex items-center gap-2">
-                                        <type.icon className="h-4 w-4" />
-                                        {type.label}
-                                      </div>
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={deviceForm.control}
-                          name="manufacturer"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="text-xs">Manufacturer</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  data-testid="input-device-manufacturer"
-                                  placeholder="Cisco"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={deviceForm.control}
-                          name="model"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="text-xs">Model</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  data-testid="input-device-model"
-                                  placeholder="ISR4431"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={deviceForm.control}
-                          name="serialNumber"
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel className="text-xs">Serial Number</FormLabel>
-                              <FormControl>
-                                <Input
-                                  {...field}
-                                  data-testid="input-device-serial"
-                                  placeholder="FCW1234AB56"
-                                  className="font-mono text-sm"
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <div className="flex items-end">
-                          <Button
-                            type="submit"
-                            className="w-full"
-                            data-testid="button-add-device"
-                          >
-                            <Plus className="h-4 w-4 mr-2" />
-                            Add Device
-                          </Button>
-                        </div>
+                    <CardDescription>Add fake devices and sync them to the server</CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="p-4 bg-muted/50 rounded-md">
+                      <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground mb-4">
+                        <Plus className="h-4 w-4" />
+                        Add New Device
                       </div>
-                    </form>
-                  </Form>
-                </div>
-                
-                {devices.length > 0 ? (
-                  <div className="space-y-2">
-                    {devices.map(device => {
-                      const TypeIcon = deviceTypes.find(t => t.value === device.type)?.icon || Cpu;
-                      return (
-                        <div
-                          key={device.id}
-                          className="flex items-center justify-between gap-4 p-3 bg-card border rounded-md"
-                          data-testid={`device-item-${device.id}`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <div className="p-2 rounded-md bg-muted">
-                              <TypeIcon className="h-4 w-4 text-muted-foreground" />
-                            </div>
-                            <div className="min-w-0">
-                              <div className="font-medium truncate" data-testid={`text-device-name-${device.id}`}>{device.name}</div>
-                              <div className="text-xs text-muted-foreground truncate" data-testid={`text-device-details-${device.id}`}>
-                                {device.manufacturer} {device.model} {device.serialNumber && `• ${device.serialNumber}`}
-                              </div>
+                      <Form {...deviceForm}>
+                        <form onSubmit={deviceForm.handleSubmit(addDevice)} className="space-y-4">
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                            <FormField
+                              control={deviceForm.control}
+                              name="name"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel className="text-xs">Name</FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      {...field}
+                                      data-testid="input-device-name"
+                                      placeholder="Core Router 01"
+                                    />
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                            <FormField
+                              control={deviceForm.control}
+                              name="type"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel className="text-xs">Type</FormLabel>
+                                  <Select value={field.value} onValueChange={field.onChange}>
+                                    <FormControl>
+                                      <SelectTrigger data-testid="select-device-type">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                    </FormControl>
+                                    <SelectContent>
+                                      {deviceTypes.map(type => (
+                                        <SelectItem key={type.value} value={type.value}>
+                                          <div className="flex items-center gap-2">
+                                            <type.icon className="h-4 w-4" />
+                                            {type.label}
+                                          </div>
+                                        </SelectItem>
+                                      ))}
+                                    </SelectContent>
+                                  </Select>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                            <FormField
+                              control={deviceForm.control}
+                              name="manufacturer"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel className="text-xs">Manufacturer</FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      {...field}
+                                      data-testid="input-device-manufacturer"
+                                      placeholder="Cisco"
+                                    />
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                            <FormField
+                              control={deviceForm.control}
+                              name="model"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel className="text-xs">Model</FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      {...field}
+                                      data-testid="input-device-model"
+                                      placeholder="ISR4431"
+                                    />
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                            <FormField
+                              control={deviceForm.control}
+                              name="serialNumber"
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel className="text-xs">Serial Number</FormLabel>
+                                  <FormControl>
+                                    <Input
+                                      {...field}
+                                      data-testid="input-device-serial"
+                                      placeholder="FCW1234AB56"
+                                      className="font-mono text-sm"
+                                    />
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                            <div className="flex items-end">
+                              <Button
+                                type="submit"
+                                className="w-full"
+                                data-testid="button-add-device"
+                              >
+                                <Plus className="h-4 w-4 mr-2" />
+                                Add Device
+                              </Button>
                             </div>
                           </div>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => removeDevice(device.id)}
-                            data-testid={`button-remove-device-${device.id}`}
-                          >
-                            <Trash2 className="h-4 w-4 text-muted-foreground" />
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="text-center py-8 text-muted-foreground" data-testid="empty-devices-state">
-                    <Monitor className="h-8 w-8 mx-auto mb-2 opacity-50" />
-                    <p className="text-sm">No devices added yet</p>
-                    <p className="text-xs">Add a device using the form above</p>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                        </form>
+                      </Form>
+                    </div>
+                    
+                    {devices.length > 0 ? (
+                      <div className="space-y-2">
+                        {devices.map(device => {
+                          const TypeIcon = deviceTypes.find(t => t.value === device.type)?.icon || Cpu;
+                          return (
+                            <div
+                              key={device.id}
+                              className="flex items-center justify-between gap-4 p-3 bg-card border rounded-md"
+                              data-testid={`device-item-${device.id}`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="p-2 rounded-md bg-muted">
+                                  <TypeIcon className="h-4 w-4 text-muted-foreground" />
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-medium truncate" data-testid={`text-device-name-${device.id}`}>{device.name}</div>
+                                  <div className="text-xs text-muted-foreground truncate" data-testid={`text-device-details-${device.id}`}>
+                                    {device.manufacturer} {device.model} {device.serialNumber && `| ${device.serialNumber}`}
+                                  </div>
+                                </div>
+                              </div>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => removeDevice(device.id)}
+                                data-testid={`button-remove-device-${device.id}`}
+                              >
+                                <Trash2 className="h-4 w-4 text-muted-foreground" />
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="text-center py-8 text-muted-foreground" data-testid="empty-devices-state">
+                        <Monitor className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                        <p className="text-sm">No devices added yet</p>
+                        <p className="text-xs">Add a device using the form above</p>
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              </>
+            )}
           </div>
           
           <div className="space-y-6">
