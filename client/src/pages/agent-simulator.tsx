@@ -1634,9 +1634,45 @@ export default function AgentSimulator() {
           <div className="space-y-6">
             <Card className="h-fit">
               <CardHeader className="pb-3">
-                <div className="flex items-center gap-2">
-                  <Activity className="h-5 w-5 text-muted-foreground" />
-                  <CardTitle className="text-lg">API Activity Log</CardTitle>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Activity className="h-5 w-5 text-muted-foreground" />
+                    <CardTitle className="text-lg">API Activity Log</CardTitle>
+                  </div>
+                  {apiLogs.length > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      data-testid="button-copy-all-logs"
+                      onClick={async () => {
+                        const allLogs = apiLogs.map(log => ({
+                          method: log.method,
+                          endpoint: log.endpoint,
+                          status: log.status,
+                          statusCode: log.statusCode,
+                          message: log.message,
+                          timestamp: log.timestamp.toISOString(),
+                          duration: log.duration,
+                        }));
+                        try {
+                          await navigator.clipboard.writeText(JSON.stringify(allLogs, null, 2));
+                          toast({
+                            title: "Copied to Clipboard",
+                            description: `${apiLogs.length} log entries copied as JSON`,
+                          });
+                        } catch {
+                          toast({
+                            title: "Copy Failed",
+                            description: "Unable to copy to clipboard",
+                            variant: "destructive",
+                          });
+                        }
+                      }}
+                    >
+                      <Copy className="h-4 w-4 mr-1" />
+                      Copy All
+                    </Button>
+                  )}
                 </div>
                 <CardDescription>Recent API requests</CardDescription>
               </CardHeader>
