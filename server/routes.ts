@@ -38,10 +38,26 @@ export async function registerRoutes(
           test_mode: true,
         }),
         signal: controller.signal,
+        redirect: "manual",
       });
 
       clearTimeout(timeout);
       const duration = Date.now() - startTime;
+
+      // Handle redirects - report them to user instead of following (which converts POST to GET)
+      if (response.status >= 300 && response.status < 400) {
+        const redirectLocation = response.headers.get("location");
+        return res.json({
+          success: false,
+          statusCode: response.status,
+          statusText: response.statusText,
+          duration,
+          error: `Server returned a redirect to: ${redirectLocation}. Please update the Server URL to use the redirect target directly.`,
+          errorType: "redirect",
+          redirectLocation,
+          headers: Object.fromEntries(response.headers.entries()),
+        });
+      }
 
       let responseBody = null;
       const contentType = response.headers.get("content-type");
@@ -129,10 +145,24 @@ export async function registerRoutes(
           timestamp: new Date().toISOString(),
         }),
         signal: controller.signal,
+        redirect: "manual",
       });
 
       clearTimeout(timeout);
       const duration = Date.now() - startTime;
+
+      // Handle redirects - report them to user instead of following (which converts POST to GET)
+      if (response.status >= 300 && response.status < 400) {
+        const redirectLocation = response.headers.get("location");
+        return res.status(response.status).json({
+          success: false,
+          statusCode: response.status,
+          error: `Server returned a redirect to: ${redirectLocation}. Please update the Server URL to use the redirect target directly.`,
+          errorType: "redirect",
+          redirectLocation,
+          duration,
+        });
+      }
 
       let responseBody = null;
       const contentType = response.headers.get("content-type");
@@ -198,10 +228,24 @@ export async function registerRoutes(
           devices,
         }),
         signal: controller.signal,
+        redirect: "manual",
       });
 
       clearTimeout(timeout);
       const duration = Date.now() - startTime;
+
+      // Handle redirects - report them to user instead of following (which converts POST to GET)
+      if (response.status >= 300 && response.status < 400) {
+        const redirectLocation = response.headers.get("location");
+        return res.status(response.status).json({
+          success: false,
+          statusCode: response.status,
+          error: `Server returned a redirect to: ${redirectLocation}. Please update the Server URL to use the redirect target directly.`,
+          errorType: "redirect",
+          redirectLocation,
+          duration,
+        });
+      }
 
       let responseBody = null;
       const contentType = response.headers.get("content-type");
