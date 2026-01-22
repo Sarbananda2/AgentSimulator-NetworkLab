@@ -1,0 +1,781 @@
+import { useState, useCallback } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
+import { useToast } from "@/hooks/use-toast";
+import { 
+  Server, 
+  Settings, 
+  Heart, 
+  Monitor, 
+  Plus, 
+  Trash2, 
+  RefreshCw, 
+  Send, 
+  Activity,
+  Clock,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Network,
+  Cpu,
+  HardDrive,
+  Wifi
+} from "lucide-react";
+import type { AgentStatus, Device, ApiLogEntry } from "@/lib/types";
+
+const apiConfigSchema = z.object({
+  serverUrl: z.string().min(1, "Server URL is required").url("Must be a valid URL"),
+  apiToken: z.string().min(1, "API token is required"),
+});
+
+const agentIdentitySchema = z.object({
+  hostname: z.string().min(1, "Hostname is required"),
+  macAddress: z.string().min(1, "MAC address is required"),
+  ipAddress: z.string().min(1, "IP address is required"),
+});
+
+const deviceSchema = z.object({
+  name: z.string().min(1, "Device name is required"),
+  type: z.string().min(1, "Device type is required"),
+  manufacturer: z.string(),
+  model: z.string(),
+  serialNumber: z.string(),
+});
+
+type ApiConfigFormData = z.infer<typeof apiConfigSchema>;
+type AgentIdentityFormData = z.infer<typeof agentIdentitySchema>;
+type DeviceFormData = z.infer<typeof deviceSchema>;
+
+function generateId(): string {
+  return Math.random().toString(36).substring(2, 15);
+}
+
+function generateMacAddress(): string {
+  const hex = () => Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+  return `${hex()}:${hex()}:${hex()}:${hex()}:${hex()}:${hex()}`.toUpperCase();
+}
+
+function generateIpAddress(): string {
+  return `192.168.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 254) + 1}`;
+}
+
+const deviceTypes = [
+  { value: 'router', label: 'Router', icon: Wifi },
+  { value: 'switch', label: 'Switch', icon: Network },
+  { value: 'server', label: 'Server', icon: Server },
+  { value: 'workstation', label: 'Workstation', icon: Monitor },
+  { value: 'storage', label: 'Storage', icon: HardDrive },
+  { value: 'other', label: 'Other', icon: Cpu },
+];
+
+export default function AgentSimulator() {
+  const { toast } = useToast();
+  
+  const apiConfigForm = useForm<ApiConfigFormData>({
+    resolver: zodResolver(apiConfigSchema),
+    defaultValues: {
+      serverUrl: '',
+      apiToken: '',
+    },
+  });
+  
+  const agentIdentityForm = useForm<AgentIdentityFormData>({
+    resolver: zodResolver(agentIdentitySchema),
+    defaultValues: {
+      hostname: 'agent-simulator-01',
+      macAddress: generateMacAddress(),
+      ipAddress: generateIpAddress(),
+    },
+  });
+  
+  const deviceForm = useForm<DeviceFormData>({
+    resolver: zodResolver(deviceSchema),
+    defaultValues: {
+      name: '',
+      type: 'router',
+      manufacturer: '',
+      model: '',
+      serialNumber: '',
+    },
+  });
+  
+  const [agentStatus, setAgentStatus] = useState<AgentStatus>('idle');
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [apiLogs, setApiLogs] = useState<ApiLogEntry[]>([]);
+  
+  const addLog = useCallback((entry: Omit<ApiLogEntry, 'id' | 'timestamp'>) => {
+    setApiLogs(prev => [{
+      ...entry,
+      id: generateId(),
+      timestamp: new Date(),
+    }, ...prev].slice(0, 50));
+  }, []);
+  
+  const apiConfig = apiConfigForm.watch();
+  const agentIdentity = agentIdentityForm.watch();
+  const isConfigured = apiConfig.serverUrl && apiConfig.apiToken;
+  
+  const heartbeatMutation = useMutation({
+    mutationFn: async () => {
+      const startTime = Date.now();
+      
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/heartbeat',
+        status: 'pending',
+        message: 'Sending heartbeat...',
+      });
+      
+      const response = await fetch(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiConfig.apiToken}`,
+        },
+        body: JSON.stringify({
+          hostname: agentIdentity.hostname,
+          mac_address: agentIdentity.macAddress,
+          ip_address: agentIdentity.ipAddress,
+          timestamp: new Date().toISOString(),
+        }),
+      });
+      
+      const duration = Date.now() - startTime;
+      const data = await response.json();
+      
+      return { response, data, duration };
+    },
+    onSuccess: ({ response, data, duration }) => {
+      if (response.ok) {
+        const newStatus = data.status || 'ok';
+        setAgentStatus(newStatus);
+        addLog({
+          method: 'POST',
+          endpoint: '/api/agent/heartbeat',
+          status: 'success',
+          statusCode: response.status,
+          message: `Status: ${newStatus}`,
+          duration,
+        });
+        toast({
+          title: "Heartbeat Sent",
+          description: `Agent status: ${newStatus}`,
+        });
+      } else {
+        throw new Error(data.message || `Error ${response.status}`);
+      }
+    },
+    onError: (error: Error) => {
+      setAgentStatus('error');
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/heartbeat',
+        status: 'error',
+        message: error.message || 'Network error',
+      });
+      toast({
+        title: "Heartbeat Failed",
+        description: error.message || "Failed to connect to the server.",
+        variant: "destructive",
+      });
+    },
+  });
+  
+  const syncDevicesMutation = useMutation({
+    mutationFn: async () => {
+      const startTime = Date.now();
+      
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/devices',
+        status: 'pending',
+        message: `Syncing ${devices.length} device(s)...`,
+      });
+      
+      const response = await fetch(`${apiConfig.serverUrl}/api/agent/devices`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiConfig.apiToken}`,
+        },
+        body: JSON.stringify({
+          hostname: agentIdentity.hostname,
+          mac_address: agentIdentity.macAddress,
+          devices: devices.map(d => ({
+            name: d.name,
+            type: d.type,
+            manufacturer: d.manufacturer,
+            model: d.model,
+            serial_number: d.serialNumber,
+          })),
+        }),
+      });
+      
+      const duration = Date.now() - startTime;
+      const data = await response.json();
+      
+      return { response, data, duration };
+    },
+    onSuccess: ({ response, data, duration }) => {
+      if (response.ok) {
+        addLog({
+          method: 'POST',
+          endpoint: '/api/agent/devices',
+          status: 'success',
+          statusCode: response.status,
+          message: `Synced ${devices.length} device(s)`,
+          duration,
+        });
+        toast({
+          title: "Devices Synced",
+          description: `Successfully synced ${devices.length} device(s).`,
+        });
+      } else {
+        throw new Error(data.message || `Error ${response.status}`);
+      }
+    },
+    onError: (error: Error) => {
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/devices',
+        status: 'error',
+        message: error.message || 'Network error',
+      });
+      toast({
+        title: "Sync Failed",
+        description: error.message || "Failed to connect to the server.",
+        variant: "destructive",
+      });
+    },
+  });
+  
+  const sendHeartbeat = () => {
+    if (!isConfigured) {
+      toast({
+        title: "Configuration Required",
+        description: "Please configure the API token and server URL first.",
+        variant: "destructive",
+      });
+      return;
+    }
+    heartbeatMutation.mutate();
+  };
+  
+  const syncDevices = () => {
+    if (!isConfigured) {
+      toast({
+        title: "Configuration Required",
+        description: "Please configure the API token and server URL first.",
+        variant: "destructive",
+      });
+      return;
+    }
+    
+    if (devices.length === 0) {
+      toast({
+        title: "No Devices",
+        description: "Add at least one device to sync.",
+        variant: "destructive",
+      });
+      return;
+    }
+    
+    syncDevicesMutation.mutate();
+  };
+  
+  const addDevice = (data: DeviceFormData) => {
+    setDevices(prev => [...prev, { ...data, id: generateId() }]);
+    deviceForm.reset({
+      name: '',
+      type: 'router',
+      manufacturer: '',
+      model: '',
+      serialNumber: '',
+    });
+    toast({
+      title: "Device Added",
+      description: `Added ${data.name} to the device list.`,
+    });
+  };
+  
+  const removeDevice = (id: string) => {
+    setDevices(prev => prev.filter(d => d.id !== id));
+  };
+  
+  const regenerateIdentity = () => {
+    agentIdentityForm.reset({
+      hostname: `agent-simulator-${Math.floor(Math.random() * 100).toString().padStart(2, '0')}`,
+      macAddress: generateMacAddress(),
+      ipAddress: generateIpAddress(),
+    });
+    setAgentStatus('idle');
+    toast({
+      title: "Identity Regenerated",
+      description: "New agent identity has been generated.",
+    });
+  };
+  
+  const getStatusBadge = (status: AgentStatus, prefix: string = 'status') => {
+    switch (status) {
+      case 'idle':
+        return <Badge variant="secondary" className="gap-1" data-testid={`${prefix}-badge-idle`}><Clock className="h-3 w-3" /> Idle</Badge>;
+      case 'pending':
+        return <Badge className="gap-1 bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/25" data-testid={`${prefix}-badge-pending`}><Loader2 className="h-3 w-3 animate-spin" /> Pending</Badge>;
+      case 'approved':
+        return <Badge className="gap-1 bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/25" data-testid={`${prefix}-badge-approved`}><CheckCircle2 className="h-3 w-3" /> Approved</Badge>;
+      case 'ok':
+        return <Badge className="gap-1 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/25" data-testid={`${prefix}-badge-ok`}><CheckCircle2 className="h-3 w-3" /> OK</Badge>;
+      case 'error':
+        return <Badge variant="destructive" className="gap-1" data-testid={`${prefix}-badge-error`}><XCircle className="h-3 w-3" /> Error</Badge>;
+    }
+  };
+  
+  const getLogStatusIcon = (status: ApiLogEntry['status']) => {
+    switch (status) {
+      case 'success':
+        return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
+      case 'error':
+        return <XCircle className="h-4 w-4 text-red-500" />;
+      case 'pending':
+        return <Loader2 className="h-4 w-4 text-amber-500 animate-spin" />;
+    }
+  };
+  
+  return (
+    <div className="min-h-screen bg-background">
+      <div className="border-b bg-card">
+        <div className="container mx-auto px-4 py-4">
+          <div className="flex items-center justify-between gap-4 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-md bg-primary/10">
+                <Activity className="h-6 w-6 text-primary" />
+              </div>
+              <div>
+                <h1 className="text-xl font-semibold" data-testid="text-app-title">Agent Simulator</h1>
+                <p className="text-sm text-muted-foreground" data-testid="text-app-subtitle">NetworkCloud API Testing Tool</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3" data-testid="status-container">
+              {getStatusBadge(agentStatus, 'header-status')}
+            </div>
+          </div>
+        </div>
+      </div>
+      
+      <div className="container mx-auto px-4 py-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-6">
+            <Card>
+              <CardHeader className="pb-4">
+                <div className="flex items-center gap-2">
+                  <Settings className="h-5 w-5 text-muted-foreground" />
+                  <CardTitle className="text-lg">API Configuration</CardTitle>
+                </div>
+                <CardDescription>Configure the NetworkCloud API connection</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Form {...apiConfigForm}>
+                  <form className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <FormField
+                      control={apiConfigForm.control}
+                      name="serverUrl"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Server URL</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              data-testid="input-server-url"
+                              placeholder="https://api.networkcloud.example.com"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={apiConfigForm.control}
+                      name="apiToken"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>API Token</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              data-testid="input-api-token"
+                              type="password"
+                              placeholder="Enter your API token"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </form>
+                </Form>
+              </CardContent>
+            </Card>
+            
+            <Card>
+              <CardHeader className="pb-4">
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Server className="h-5 w-5 text-muted-foreground" />
+                    <CardTitle className="text-lg">Agent Identity</CardTitle>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={regenerateIdentity}
+                    data-testid="button-regenerate-identity"
+                  >
+                    <RefreshCw className="h-4 w-4 mr-2" />
+                    Regenerate
+                  </Button>
+                </div>
+                <CardDescription>Configure the fake agent identity for testing</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <Form {...agentIdentityForm}>
+                  <form className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <FormField
+                      control={agentIdentityForm.control}
+                      name="hostname"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Hostname</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              data-testid="input-hostname"
+                              placeholder="agent-001"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={agentIdentityForm.control}
+                      name="macAddress"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>MAC Address</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              data-testid="input-mac-address"
+                              placeholder="00:00:00:00:00:00"
+                              className="font-mono text-sm"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={agentIdentityForm.control}
+                      name="ipAddress"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>IP Address</FormLabel>
+                          <FormControl>
+                            <Input
+                              {...field}
+                              data-testid="input-ip-address"
+                              placeholder="192.168.1.100"
+                              className="font-mono text-sm"
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </form>
+                </Form>
+                
+                <Separator />
+                
+                <div className="flex items-center gap-3 flex-wrap">
+                  <Button
+                    onClick={sendHeartbeat}
+                    disabled={heartbeatMutation.isPending}
+                    data-testid="button-send-heartbeat"
+                  >
+                    {heartbeatMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <Heart className="h-4 w-4 mr-2" />
+                    )}
+                    Send Heartbeat
+                  </Button>
+                  <span className="text-sm text-muted-foreground">
+                    Agent Status: {getStatusBadge(agentStatus, 'agent-status')}
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+            
+            <Card>
+              <CardHeader className="pb-4">
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Monitor className="h-5 w-5 text-muted-foreground" />
+                    <CardTitle className="text-lg">Device Management</CardTitle>
+                  </div>
+                  <Button
+                    onClick={syncDevices}
+                    disabled={syncDevicesMutation.isPending || devices.length === 0}
+                    data-testid="button-sync-devices"
+                  >
+                    {syncDevicesMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4 mr-2" />
+                    )}
+                    Sync Devices
+                  </Button>
+                </div>
+                <CardDescription>Add fake devices and sync them to the server</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="p-4 bg-muted/50 rounded-md">
+                  <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground mb-4">
+                    <Plus className="h-4 w-4" />
+                    Add New Device
+                  </div>
+                  <Form {...deviceForm}>
+                    <form onSubmit={deviceForm.handleSubmit(addDevice)} className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                        <FormField
+                          control={deviceForm.control}
+                          name="name"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs">Name</FormLabel>
+                              <FormControl>
+                                <Input
+                                  {...field}
+                                  data-testid="input-device-name"
+                                  placeholder="Core Router 01"
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={deviceForm.control}
+                          name="type"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs">Type</FormLabel>
+                              <Select value={field.value} onValueChange={field.onChange}>
+                                <FormControl>
+                                  <SelectTrigger data-testid="select-device-type">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  {deviceTypes.map(type => (
+                                    <SelectItem key={type.value} value={type.value}>
+                                      <div className="flex items-center gap-2">
+                                        <type.icon className="h-4 w-4" />
+                                        {type.label}
+                                      </div>
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={deviceForm.control}
+                          name="manufacturer"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs">Manufacturer</FormLabel>
+                              <FormControl>
+                                <Input
+                                  {...field}
+                                  data-testid="input-device-manufacturer"
+                                  placeholder="Cisco"
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={deviceForm.control}
+                          name="model"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs">Model</FormLabel>
+                              <FormControl>
+                                <Input
+                                  {...field}
+                                  data-testid="input-device-model"
+                                  placeholder="ISR4431"
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={deviceForm.control}
+                          name="serialNumber"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs">Serial Number</FormLabel>
+                              <FormControl>
+                                <Input
+                                  {...field}
+                                  data-testid="input-device-serial"
+                                  placeholder="FCW1234AB56"
+                                  className="font-mono text-sm"
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <div className="flex items-end">
+                          <Button
+                            type="submit"
+                            className="w-full"
+                            data-testid="button-add-device"
+                          >
+                            <Plus className="h-4 w-4 mr-2" />
+                            Add Device
+                          </Button>
+                        </div>
+                      </div>
+                    </form>
+                  </Form>
+                </div>
+                
+                {devices.length > 0 ? (
+                  <div className="space-y-2">
+                    {devices.map(device => {
+                      const TypeIcon = deviceTypes.find(t => t.value === device.type)?.icon || Cpu;
+                      return (
+                        <div
+                          key={device.id}
+                          className="flex items-center justify-between gap-4 p-3 bg-card border rounded-md"
+                          data-testid={`device-item-${device.id}`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="p-2 rounded-md bg-muted">
+                              <TypeIcon className="h-4 w-4 text-muted-foreground" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="font-medium truncate" data-testid={`text-device-name-${device.id}`}>{device.name}</div>
+                              <div className="text-xs text-muted-foreground truncate" data-testid={`text-device-details-${device.id}`}>
+                                {device.manufacturer} {device.model} {device.serialNumber && `• ${device.serialNumber}`}
+                              </div>
+                            </div>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => removeDevice(device.id)}
+                            data-testid={`button-remove-device-${device.id}`}
+                          >
+                            <Trash2 className="h-4 w-4 text-muted-foreground" />
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-center py-8 text-muted-foreground" data-testid="empty-devices-state">
+                    <Monitor className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                    <p className="text-sm">No devices added yet</p>
+                    <p className="text-xs">Add a device using the form above</p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+          
+          <div className="space-y-6">
+            <Card className="h-fit">
+              <CardHeader className="pb-3">
+                <div className="flex items-center gap-2">
+                  <Activity className="h-5 w-5 text-muted-foreground" />
+                  <CardTitle className="text-lg">API Activity Log</CardTitle>
+                </div>
+                <CardDescription>Recent API requests</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ScrollArea className="h-[500px]">
+                  {apiLogs.length > 0 ? (
+                    <div className="space-y-3">
+                      {apiLogs.map(log => (
+                        <div
+                          key={log.id}
+                          className="p-3 bg-muted/50 rounded-md space-y-2"
+                          data-testid={`log-entry-${log.id}`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              {getLogStatusIcon(log.status)}
+                              <Badge variant="outline" className="font-mono text-xs" data-testid={`log-method-${log.id}`}>
+                                {log.method}
+                              </Badge>
+                            </div>
+                            {log.statusCode && (
+                              <Badge
+                                variant="outline"
+                                className={log.statusCode >= 400 ? 'text-red-500 border-red-500/30' : 'text-emerald-500 border-emerald-500/30'}
+                                data-testid={`log-status-code-${log.id}`}
+                              >
+                                {log.statusCode}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="font-mono text-xs text-muted-foreground truncate" data-testid={`log-endpoint-${log.id}`}>
+                            {log.endpoint}
+                          </div>
+                          {log.message && (
+                            <div className="text-xs text-muted-foreground" data-testid={`log-message-${log.id}`}>
+                              {log.message}
+                            </div>
+                          )}
+                          <div className="flex items-center justify-between text-xs text-muted-foreground">
+                            <span data-testid={`log-timestamp-${log.id}`}>{log.timestamp.toLocaleTimeString()}</span>
+                            {log.duration && <span data-testid={`log-duration-${log.id}`}>{log.duration}ms</span>}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-center py-12 text-muted-foreground" data-testid="empty-logs-state">
+                      <Activity className="h-8 w-8 mx-auto mb-2 opacity-50" />
+                      <p className="text-sm">No activity yet</p>
+                      <p className="text-xs">Send a request to see the log</p>
+                    </div>
+                  )}
+                </ScrollArea>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
