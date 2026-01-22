@@ -34,4 +34,5 @@ export interface ApiLogEntry {
   statusCode?: number;
   message?: string;
   duration?: number;
+  responseBody?: unknown;
 }

@@ -52,6 +52,7 @@ interface ApiError {
   message: string;
   statusCode?: number;
   details?: string;
+  responseBody?: unknown;
 }
 
 interface DiagnosticResult {
@@ -462,6 +463,7 @@ export default function AgentSimulator() {
             type: 'network',
             message: result.error || 'Cannot connect to server',
             details: 'Server is not reachable. Check the URL and ensure the server is running.',
+            responseBody: result,
           } as ApiError;
         }
         
@@ -476,6 +478,7 @@ export default function AgentSimulator() {
             message: 'Authentication failed',
             statusCode: result.statusCode,
             details: 'The API token is invalid or expired.',
+            responseBody: result,
           } as ApiError;
         }
         
@@ -489,6 +492,7 @@ export default function AgentSimulator() {
           message: result.error || 'API not responding correctly',
           statusCode: result.statusCode,
           details: 'The server responded but the API returned an error.',
+          responseBody: result,
         } as ApiError;
       }
       
@@ -498,7 +502,7 @@ export default function AgentSimulator() {
         apiResponding: 'success',
       });
       
-      return { duration: result.duration, statusCode: result.statusCode };
+      return { duration: result.duration, statusCode: result.statusCode, responseBody: result };
     },
     onSuccess: (data) => {
       setConnectionStatus('connected');
@@ -509,6 +513,7 @@ export default function AgentSimulator() {
         statusCode: data.statusCode,
         message: 'Connection successful',
         duration: data.duration,
+        responseBody: data.responseBody,
       });
       toast({
         title: "Connection Verified",
@@ -524,6 +529,7 @@ export default function AgentSimulator() {
         status: 'error',
         statusCode: error.statusCode,
         message: error.message,
+        responseBody: error.responseBody || { error: error.message, type: error.type, details: error.details },
       });
       toast({
         title: "Connection Failed",
@@ -570,10 +576,11 @@ export default function AgentSimulator() {
           message: result.error || 'Heartbeat failed',
           statusCode: result.statusCode,
           details: result.error,
+          responseBody: result,
         } as ApiError;
       }
       
-      return { data: result.data, duration: result.duration, statusCode: result.statusCode };
+      return { data: result.data, duration: result.duration, statusCode: result.statusCode, responseBody: result };
     },
     onSuccess: (result) => {
       const data = result.data as { status?: string };
@@ -586,6 +593,7 @@ export default function AgentSimulator() {
         statusCode: result.statusCode,
         message: `Heartbeat sent successfully. Status: ${newStatus}`,
         duration: result.duration,
+        responseBody: result.responseBody,
       });
       toast({
         title: "Heartbeat Sent",
@@ -600,6 +608,7 @@ export default function AgentSimulator() {
         status: 'error',
         statusCode: error.statusCode,
         message: error.message,
+        responseBody: error.responseBody || { error: error.message, type: error.type, details: error.details },
       });
       toast({
         title: "Heartbeat Failed",
@@ -652,10 +661,11 @@ export default function AgentSimulator() {
           message: result.error || 'Device sync failed',
           statusCode: result.statusCode,
           details: result.error,
+          responseBody: result,
         } as ApiError;
       }
       
-      return { duration: result.duration, statusCode: result.statusCode, deviceCount: devices.length };
+      return { duration: result.duration, statusCode: result.statusCode, deviceCount: devices.length, responseBody: result };
     },
     onSuccess: (result) => {
       addLog({
@@ -665,6 +675,7 @@ export default function AgentSimulator() {
         statusCode: result.statusCode,
         message: `Successfully synced ${result.deviceCount} device(s)`,
         duration: result.duration,
+        responseBody: result.responseBody,
       });
       toast({
         title: "Devices Synced",
@@ -678,6 +689,7 @@ export default function AgentSimulator() {
         status: 'error',
         statusCode: error.statusCode,
         message: error.message,
+        responseBody: error.responseBody || { error: error.message, type: error.type, details: error.details },
       });
       toast({
         title: "Device Sync Failed",
@@ -737,6 +749,7 @@ export default function AgentSimulator() {
       statusCode: serverResult.statusCode,
       message: `Diagnostics: ${serverResult.success ? 'Success' : serverResult.error || `HTTP ${serverResult.statusCode}`}`,
       duration: serverResult.duration,
+      responseBody: serverResult,
     });
     
     const browserResult: DiagnosticResult['browserTest'] = {
@@ -1731,6 +1744,7 @@ export default function AgentSimulator() {
                           message: log.message,
                           timestamp: log.timestamp.toISOString(),
                           duration: log.duration,
+                          responseBody: log.responseBody,
                         }));
                         try {
                           await navigator.clipboard.writeText(JSON.stringify(allLogs, null, 2));
@@ -1772,6 +1786,7 @@ export default function AgentSimulator() {
                               message: log.message,
                               timestamp: log.timestamp.toISOString(),
                               duration: log.duration,
+                              responseBody: log.responseBody,
                             };
                             try {
                               await navigator.clipboard.writeText(JSON.stringify(logData, null, 2));
