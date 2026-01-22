@@ -320,6 +320,15 @@ export default function AgentSimulator() {
   const [lastConnectionError, setLastConnectionError] = useState<ApiError | null>(null);
   const [diagnosticResult, setDiagnosticResult] = useState<DiagnosticResult | null>(null);
   const [isDiagnosing, setIsDiagnosing] = useState(false);
+  const [validationChecks, setValidationChecks] = useState<{
+    serverReachable: 'pending' | 'success' | 'error' | null;
+    authValid: 'pending' | 'success' | 'error' | null;
+    apiResponding: 'pending' | 'success' | 'error' | null;
+  }>({
+    serverReachable: null,
+    authValid: null,
+    apiResponding: null,
+  });
   
   const addLog = useCallback((entry: Omit<ApiLogEntry, 'id' | 'timestamp'>) => {
     setApiLogs(prev => [{
@@ -340,6 +349,11 @@ export default function AgentSimulator() {
       setConnectionStatus('testing');
       setLastConnectionError(null);
       setDiagnosticResult(null);
+      setValidationChecks({
+        serverReachable: 'pending',
+        authValid: 'pending',
+        apiResponding: 'pending',
+      });
       
       addLog({
         method: 'POST',
@@ -364,8 +378,14 @@ export default function AgentSimulator() {
             test_mode: true,
           }),
         });
+        setValidationChecks(prev => ({ ...prev, serverReachable: 'success' }));
       } catch (error) {
         const apiError = parseApiError(error);
+        setValidationChecks({
+          serverReachable: 'error',
+          authValid: null,
+          apiResponding: null,
+        });
         throw apiError;
       }
       
@@ -373,8 +393,27 @@ export default function AgentSimulator() {
       
       if (!response.ok) {
         const apiError = parseApiError(null, response);
+        if (apiError.type === 'auth') {
+          setValidationChecks({
+            serverReachable: 'success',
+            authValid: 'error',
+            apiResponding: null,
+          });
+        } else {
+          setValidationChecks({
+            serverReachable: 'success',
+            authValid: 'success',
+            apiResponding: 'error',
+          });
+        }
         throw apiError;
       }
+      
+      setValidationChecks({
+        serverReachable: 'success',
+        authValid: 'success',
+        apiResponding: 'success',
+      });
       
       return { duration, statusCode: response.status };
     },
@@ -390,7 +429,7 @@ export default function AgentSimulator() {
       });
       toast({
         title: "Connection Verified",
-        description: "Successfully connected to the API server. You can proceed to the next step.",
+        description: "All checks passed! You can proceed to configure your agent.",
       });
     },
     onError: (error: ApiError) => {
@@ -782,7 +821,7 @@ export default function AgentSimulator() {
     };
   }
   
-  const testConnection = async () => {
+  const testConnection = async (autoAdvance: boolean = false) => {
     const isValid = await apiConfigForm.trigger();
     if (!isValid) {
       return;
@@ -795,7 +834,17 @@ export default function AgentSimulator() {
       });
       return;
     }
-    testConnectionMutation.mutate();
+    testConnectionMutation.mutate(undefined, {
+      onSuccess: () => {
+        if (autoAdvance) {
+          setCurrentStep(2);
+        }
+      }
+    });
+  };
+  
+  const verifyAndContinue = async () => {
+    await testConnection(true);
   };
   
   const sendHeartbeat = () => {
@@ -1015,10 +1064,61 @@ export default function AgentSimulator() {
                     </form>
                   </Form>
                   
-                  <div className="flex items-center gap-3">
+                  {(connectionStatus === 'testing' || connectionStatus === 'connected' || connectionStatus === 'error') && (
+                    <div className="p-4 rounded-md border bg-muted/50" data-testid="validation-checklist">
+                      <p className="text-sm font-medium mb-3">Validation Checks</p>
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          {validationChecks.serverReachable === 'pending' ? (
+                            <Loader2 className="h-4 w-4 text-muted-foreground animate-spin" />
+                          ) : validationChecks.serverReachable === 'success' ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                          ) : validationChecks.serverReachable === 'error' ? (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          ) : (
+                            <div className="h-4 w-4 rounded-full border-2 border-muted-foreground/30" />
+                          )}
+                          <span className={`text-sm ${validationChecks.serverReachable === 'success' ? 'text-emerald-600 dark:text-emerald-400' : validationChecks.serverReachable === 'error' ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
+                            Server Reachable
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {validationChecks.authValid === 'pending' ? (
+                            <Loader2 className="h-4 w-4 text-muted-foreground animate-spin" />
+                          ) : validationChecks.authValid === 'success' ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                          ) : validationChecks.authValid === 'error' ? (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          ) : (
+                            <div className="h-4 w-4 rounded-full border-2 border-muted-foreground/30" />
+                          )}
+                          <span className={`text-sm ${validationChecks.authValid === 'success' ? 'text-emerald-600 dark:text-emerald-400' : validationChecks.authValid === 'error' ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
+                            Token Authorized
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {validationChecks.apiResponding === 'pending' ? (
+                            <Loader2 className="h-4 w-4 text-muted-foreground animate-spin" />
+                          ) : validationChecks.apiResponding === 'success' ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                          ) : validationChecks.apiResponding === 'error' ? (
+                            <XCircle className="h-4 w-4 text-red-500" />
+                          ) : (
+                            <div className="h-4 w-4 rounded-full border-2 border-muted-foreground/30" />
+                          )}
+                          <span className={`text-sm ${validationChecks.apiResponding === 'success' ? 'text-emerald-600 dark:text-emerald-400' : validationChecks.apiResponding === 'error' ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
+                            API Responding Correctly
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  
+                  <div className="flex items-center gap-3 flex-wrap">
                     <Button
-                      onClick={testConnection}
+                      onClick={() => testConnection(false)}
                       disabled={testConnectionMutation.isPending || !apiConfig.serverUrl || !apiConfig.apiToken}
+                      variant="outline"
                       data-testid="button-test-connection"
                     >
                       {testConnectionMutation.isPending ? (
@@ -1027,6 +1127,20 @@ export default function AgentSimulator() {
                         <Plug className="h-4 w-4 mr-2" />
                       )}
                       Test Connection
+                    </Button>
+                    <Button
+                      onClick={verifyAndContinue}
+                      disabled={testConnectionMutation.isPending || !apiConfig.serverUrl || !apiConfig.apiToken}
+                      data-testid="button-verify-continue"
+                    >
+                      {testConnectionMutation.isPending ? (
+                        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                      ) : connectionVerified ? (
+                        <CheckCircle2 className="h-4 w-4 mr-2" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 mr-2" />
+                      )}
+                      Verify & Continue
                     </Button>
                   </div>
                   
@@ -1056,7 +1170,7 @@ export default function AgentSimulator() {
                             <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
                             <div>
                               <p className="font-medium text-sm text-emerald-700 dark:text-emerald-400" data-testid="text-connection-success">Connection Verified!</p>
-                              <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80">Server is reachable and API token is valid. Click "Next" to continue.</p>
+                              <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80">Server is reachable and API token is valid. You can now proceed to configure your agent identity.</p>
                             </div>
                           </>
                         )}
@@ -1198,19 +1312,7 @@ export default function AgentSimulator() {
                     </div>
                   )}
                   
-                  <Separator />
-                  
-                  <div className="flex justify-end">
-                    <Button
-                      onClick={goToNextStep}
-                      disabled={!connectionVerified}
-                      data-testid="button-next-step-1"
-                    >
-                      Next: Configure Identity
-                      <ChevronRight className="h-4 w-4 ml-2" />
-                    </Button>
-                  </div>
-                </CardContent>
+                  </CardContent>
               </Card>
             )}
             
