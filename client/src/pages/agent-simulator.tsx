@@ -38,7 +38,8 @@ import {
   ChevronLeft,
   User,
   Zap,
-  Check
+  Check,
+  Copy
 } from "lucide-react";
 import type { AgentStatus, Device, ApiLogEntry } from "@/lib/types";
 
@@ -1646,8 +1647,33 @@ export default function AgentSimulator() {
                       {apiLogs.map(log => (
                         <div
                           key={log.id}
-                          className="p-3 bg-muted/50 rounded-md space-y-2"
+                          className="p-3 bg-muted/50 rounded-md space-y-2 cursor-pointer hover-elevate"
                           data-testid={`log-entry-${log.id}`}
+                          onClick={async () => {
+                            const logData = {
+                              method: log.method,
+                              endpoint: log.endpoint,
+                              status: log.status,
+                              statusCode: log.statusCode,
+                              message: log.message,
+                              timestamp: log.timestamp.toISOString(),
+                              duration: log.duration,
+                            };
+                            try {
+                              await navigator.clipboard.writeText(JSON.stringify(logData, null, 2));
+                              toast({
+                                title: "Copied to Clipboard",
+                                description: "Log entry copied as JSON",
+                              });
+                            } catch {
+                              toast({
+                                title: "Copy Failed",
+                                description: "Unable to copy to clipboard",
+                                variant: "destructive",
+                              });
+                            }
+                          }}
+                          title="Click to copy as JSON"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2">
@@ -1676,7 +1702,10 @@ export default function AgentSimulator() {
                           )}
                           <div className="flex items-center justify-between text-xs text-muted-foreground">
                             <span data-testid={`log-timestamp-${log.id}`}>{log.timestamp.toLocaleTimeString()}</span>
-                            {log.duration && <span data-testid={`log-duration-${log.id}`}>{log.duration}ms</span>}
+                            <div className="flex items-center gap-2">
+                              {log.duration && <span data-testid={`log-duration-${log.id}`}>{log.duration}ms</span>}
+                              <Copy className="h-3 w-3 opacity-50" />
+                            </div>
                           </div>
                         </div>
                       ))}
