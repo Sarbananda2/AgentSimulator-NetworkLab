@@ -285,8 +285,8 @@ export default function AgentSimulator() {
           },
           body: JSON.stringify({
             hostname: 'connection-test',
-            mac_address: '00:00:00:00:00:00',
-            ip_address: '0.0.0.0',
+            macAddress: '00:00:00:00:00:00',
+            ipAddress: '0.0.0.0',
             timestamp: new Date().toISOString(),
             test_mode: true,
           }),
@@ -362,8 +362,8 @@ export default function AgentSimulator() {
           },
           body: JSON.stringify({
             hostname: agentIdentity.hostname,
-            mac_address: agentIdentity.macAddress,
-            ip_address: agentIdentity.ipAddress,
+            macAddress: agentIdentity.macAddress,
+            ipAddress: agentIdentity.ipAddress,
             timestamp: new Date().toISOString(),
           }),
         });
@@ -437,7 +437,7 @@ export default function AgentSimulator() {
           },
           body: JSON.stringify({
             hostname: agentIdentity.hostname,
-            mac_address: agentIdentity.macAddress,
+            macAddress: agentIdentity.macAddress,
             devices: devices.map(d => ({
               name: d.name,
               type: d.type,
@@ -551,8 +551,8 @@ export default function AgentSimulator() {
         },
         body: JSON.stringify({
           hostname: 'diagnostic-test',
-          mac_address: '00:00:00:00:00:00',
-          ip_address: '0.0.0.0',
+          macAddress: '00:00:00:00:00:00',
+          ipAddress: '0.0.0.0',
           test_mode: true,
         }),
       });

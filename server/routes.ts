@@ -32,8 +32,8 @@ export async function registerRoutes(
         },
         body: JSON.stringify({
           hostname: "diagnostic-test",
-          mac_address: "00:00:00:00:00:00",
-          ip_address: "0.0.0.0",
+          macAddress: "00:00:00:00:00:00",
+          ipAddress: "0.0.0.0",
           timestamp: new Date().toISOString(),
           test_mode: true,
         }),
