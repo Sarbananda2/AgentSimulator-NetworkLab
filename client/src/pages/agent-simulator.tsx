@@ -29,9 +29,118 @@ import {
   Network,
   Cpu,
   HardDrive,
-  Wifi
+  Wifi,
+  Plug,
+  AlertTriangle,
+  ShieldAlert,
+  WifiOff
 } from "lucide-react";
 import type { AgentStatus, Device, ApiLogEntry } from "@/lib/types";
+
+type ConnectionStatus = 'untested' | 'testing' | 'connected' | 'error';
+
+interface ApiError {
+  type: 'network' | 'timeout' | 'auth' | 'server' | 'parse' | 'unknown';
+  message: string;
+  statusCode?: number;
+  details?: string;
+}
+
+function parseApiError(error: unknown, response?: Response): ApiError {
+  if (error instanceof TypeError) {
+    return {
+      type: 'network',
+      message: 'Cannot connect to server',
+      details: 'Possible causes: server offline, incorrect URL, CORS not configured on the server, or network issue. If connecting to an external API, ensure it has CORS headers enabled.',
+    };
+  }
+  
+  if (error instanceof DOMException && error.name === 'AbortError') {
+    return {
+      type: 'timeout',
+      message: 'Request timed out',
+      details: 'The server took too long to respond. Try again or check if the server is responding.',
+    };
+  }
+  
+  if (response) {
+    const statusCode = response.status;
+    
+    if (statusCode === 401 || statusCode === 403) {
+      return {
+        type: 'auth',
+        message: 'Authentication failed',
+        statusCode,
+        details: statusCode === 401 
+          ? 'The API token is invalid or expired.' 
+          : 'Access denied. The token may not have permission for this operation.',
+      };
+    }
+    
+    if (statusCode >= 500) {
+      return {
+        type: 'server',
+        message: `Server error (${statusCode})`,
+        statusCode,
+        details: 'The server encountered an error. This is not a problem with your configuration.',
+      };
+    }
+    
+    if (statusCode === 404) {
+      return {
+        type: 'network',
+        message: 'Endpoint not found (404)',
+        statusCode,
+        details: 'The API endpoint does not exist. Check if the server URL is correct.',
+      };
+    }
+    
+    return {
+      type: 'unknown',
+      message: `Request failed (${statusCode})`,
+      statusCode,
+      details: error instanceof Error ? error.message : 'Unknown error occurred.',
+    };
+  }
+  
+  if (error instanceof SyntaxError) {
+    return {
+      type: 'parse',
+      message: 'Invalid response format',
+      details: 'The server returned a response that could not be parsed. It may not be a valid API endpoint.',
+    };
+  }
+  
+  return {
+    type: 'unknown',
+    message: error instanceof Error ? error.message : 'Unknown error',
+    details: 'An unexpected error occurred.',
+  };
+}
+
+async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number = 10000): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+    });
+    return response;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function safeParseJson(response: Response): Promise<unknown> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { rawResponse: text.substring(0, 500) };
+  }
+}
 
 const apiConfigSchema = z.object({
   serverUrl: z.string().min(1, "Server URL is required").url("Must be a valid URL"),
@@ -112,6 +221,8 @@ export default function AgentSimulator() {
   const [agentStatus, setAgentStatus] = useState<AgentStatus>('idle');
   const [devices, setDevices] = useState<Device[]>([]);
   const [apiLogs, setApiLogs] = useState<ApiLogEntry[]>([]);
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('untested');
+  const [lastConnectionError, setLastConnectionError] = useState<ApiError | null>(null);
   
   const addLog = useCallback((entry: Omit<ApiLogEntry, 'id' | 'timestamp'>) => {
     setApiLogs(prev => [{
@@ -125,6 +236,85 @@ export default function AgentSimulator() {
   const agentIdentity = agentIdentityForm.watch();
   const isConfigured = apiConfig.serverUrl && apiConfig.apiToken;
   
+  const testConnectionMutation = useMutation({
+    mutationFn: async () => {
+      const startTime = Date.now();
+      setConnectionStatus('testing');
+      setLastConnectionError(null);
+      
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/heartbeat',
+        status: 'pending',
+        message: 'Testing connection...',
+      });
+      
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiConfig.apiToken}`,
+          },
+          body: JSON.stringify({
+            hostname: 'connection-test',
+            mac_address: '00:00:00:00:00:00',
+            ip_address: '0.0.0.0',
+            timestamp: new Date().toISOString(),
+            test_mode: true,
+          }),
+        });
+      } catch (error) {
+        const apiError = parseApiError(error);
+        throw apiError;
+      }
+      
+      const duration = Date.now() - startTime;
+      
+      if (!response.ok) {
+        const data = await safeParseJson(response);
+        const apiError = parseApiError(new Error((data as any)?.message || `HTTP ${response.status}`), response);
+        throw { ...apiError, duration, statusCode: response.status };
+      }
+      
+      return { response, duration };
+    },
+    onSuccess: ({ response, duration }) => {
+      setConnectionStatus('connected');
+      setLastConnectionError(null);
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/heartbeat',
+        status: 'success',
+        statusCode: response.status,
+        message: 'Connection successful - server reachable and token valid',
+        duration,
+      });
+      toast({
+        title: "Connection Successful",
+        description: "The server is reachable and your token is valid.",
+      });
+    },
+    onError: (error: ApiError & { duration?: number; statusCode?: number }) => {
+      setConnectionStatus('error');
+      setLastConnectionError(error);
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/heartbeat',
+        status: 'error',
+        statusCode: error.statusCode,
+        message: `${error.message}${error.details ? ` - ${error.details}` : ''}`,
+        duration: error.duration,
+      });
+      toast({
+        title: error.message,
+        description: error.details || "Connection test failed.",
+        variant: "destructive",
+      });
+    },
+  });
+  
   const heartbeatMutation = useMutation({
     mutationFn: async () => {
       const startTime = Date.now();
@@ -136,56 +326,65 @@ export default function AgentSimulator() {
         message: 'Sending heartbeat...',
       });
       
-      const response = await fetch(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiConfig.apiToken}`,
-        },
-        body: JSON.stringify({
-          hostname: agentIdentity.hostname,
-          mac_address: agentIdentity.macAddress,
-          ip_address: agentIdentity.ipAddress,
-          timestamp: new Date().toISOString(),
-        }),
-      });
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/heartbeat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiConfig.apiToken}`,
+          },
+          body: JSON.stringify({
+            hostname: agentIdentity.hostname,
+            mac_address: agentIdentity.macAddress,
+            ip_address: agentIdentity.ipAddress,
+            timestamp: new Date().toISOString(),
+          }),
+        });
+      } catch (error) {
+        const apiError = parseApiError(error);
+        throw apiError;
+      }
       
       const duration = Date.now() - startTime;
-      const data = await response.json();
+      const data = await safeParseJson(response);
+      
+      if (!response.ok) {
+        const apiError = parseApiError(new Error((data as any)?.message || `HTTP ${response.status}`), response);
+        throw { ...apiError, duration, statusCode: response.status };
+      }
       
       return { response, data, duration };
     },
     onSuccess: ({ response, data, duration }) => {
-      if (response.ok) {
-        const newStatus = data.status || 'ok';
-        setAgentStatus(newStatus);
-        addLog({
-          method: 'POST',
-          endpoint: '/api/agent/heartbeat',
-          status: 'success',
-          statusCode: response.status,
-          message: `Status: ${newStatus}`,
-          duration,
-        });
-        toast({
-          title: "Heartbeat Sent",
-          description: `Agent status: ${newStatus}`,
-        });
-      } else {
-        throw new Error(data.message || `Error ${response.status}`);
-      }
+      const newStatus = (data as any)?.status || 'ok';
+      setAgentStatus(newStatus);
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/heartbeat',
+        status: 'success',
+        statusCode: response.status,
+        message: `Status: ${newStatus}`,
+        duration,
+      });
+      toast({
+        title: "Heartbeat Sent",
+        description: `Agent status: ${newStatus}`,
+      });
     },
-    onError: (error: Error) => {
+    onError: (error: ApiError & { duration?: number; statusCode?: number }) => {
       setAgentStatus('error');
       addLog({
         method: 'POST',
         endpoint: '/api/agent/heartbeat',
         status: 'error',
-        message: error.message || 'Network error',
+        statusCode: error.statusCode,
+        message: `${error.message}${error.details ? ` - ${error.details}` : ''}`,
+        duration: error.duration,
       });
       toast({
-        title: "Heartbeat Failed",
-        description: error.message || "Failed to connect to the server.",
+        title: error.message,
+        description: error.details || "Heartbeat failed.",
         variant: "destructive",
       });
     },
@@ -202,62 +401,95 @@ export default function AgentSimulator() {
         message: `Syncing ${devices.length} device(s)...`,
       });
       
-      const response = await fetch(`${apiConfig.serverUrl}/api/agent/devices`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiConfig.apiToken}`,
-        },
-        body: JSON.stringify({
-          hostname: agentIdentity.hostname,
-          mac_address: agentIdentity.macAddress,
-          devices: devices.map(d => ({
-            name: d.name,
-            type: d.type,
-            manufacturer: d.manufacturer,
-            model: d.model,
-            serial_number: d.serialNumber,
-          })),
-        }),
-      });
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(`${apiConfig.serverUrl}/api/agent/devices`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiConfig.apiToken}`,
+          },
+          body: JSON.stringify({
+            hostname: agentIdentity.hostname,
+            mac_address: agentIdentity.macAddress,
+            devices: devices.map(d => ({
+              name: d.name,
+              type: d.type,
+              manufacturer: d.manufacturer,
+              model: d.model,
+              serial_number: d.serialNumber,
+            })),
+          }),
+        });
+      } catch (error) {
+        const apiError = parseApiError(error);
+        throw apiError;
+      }
       
       const duration = Date.now() - startTime;
-      const data = await response.json();
+      const data = await safeParseJson(response);
+      
+      if (!response.ok) {
+        const apiError = parseApiError(new Error((data as any)?.message || `HTTP ${response.status}`), response);
+        throw { ...apiError, duration, statusCode: response.status };
+      }
       
       return { response, data, duration };
     },
-    onSuccess: ({ response, data, duration }) => {
-      if (response.ok) {
-        addLog({
-          method: 'POST',
-          endpoint: '/api/agent/devices',
-          status: 'success',
-          statusCode: response.status,
-          message: `Synced ${devices.length} device(s)`,
-          duration,
-        });
-        toast({
-          title: "Devices Synced",
-          description: `Successfully synced ${devices.length} device(s).`,
-        });
-      } else {
-        throw new Error(data.message || `Error ${response.status}`);
-      }
+    onSuccess: ({ response, duration }) => {
+      addLog({
+        method: 'POST',
+        endpoint: '/api/agent/devices',
+        status: 'success',
+        statusCode: response.status,
+        message: `Synced ${devices.length} device(s)`,
+        duration,
+      });
+      toast({
+        title: "Devices Synced",
+        description: `Successfully synced ${devices.length} device(s).`,
+      });
     },
-    onError: (error: Error) => {
+    onError: (error: ApiError & { duration?: number; statusCode?: number }) => {
       addLog({
         method: 'POST',
         endpoint: '/api/agent/devices',
         status: 'error',
-        message: error.message || 'Network error',
+        statusCode: error.statusCode,
+        message: `${error.message}${error.details ? ` - ${error.details}` : ''}`,
+        duration: error.duration,
       });
       toast({
-        title: "Sync Failed",
-        description: error.message || "Failed to connect to the server.",
+        title: error.message,
+        description: error.details || "Sync failed.",
         variant: "destructive",
       });
     },
   });
+  
+  const testConnection = async () => {
+    const isValid = await apiConfigForm.trigger();
+    
+    if (!isValid) {
+      toast({
+        title: "Validation Error",
+        description: "Please fix the form errors before testing connection.",
+        variant: "destructive",
+      });
+      return;
+    }
+    
+    if (!apiConfig.serverUrl || !apiConfig.apiToken) {
+      toast({
+        title: "Configuration Required",
+        description: "Please enter both server URL and API token first.",
+        variant: "destructive",
+      });
+      return;
+    }
+    
+    testConnectionMutation.mutate();
+  };
   
   const sendHeartbeat = () => {
     if (!isConfigured) {
@@ -377,13 +609,29 @@ export default function AgentSimulator() {
           <div className="lg:col-span-2 space-y-6">
             <Card>
               <CardHeader className="pb-4">
-                <div className="flex items-center gap-2">
-                  <Settings className="h-5 w-5 text-muted-foreground" />
-                  <CardTitle className="text-lg">API Configuration</CardTitle>
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Settings className="h-5 w-5 text-muted-foreground" />
+                    <CardTitle className="text-lg">API Configuration</CardTitle>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={testConnection}
+                    disabled={testConnectionMutation.isPending || !apiConfig.serverUrl || !apiConfig.apiToken}
+                    data-testid="button-test-connection"
+                  >
+                    {testConnectionMutation.isPending ? (
+                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    ) : (
+                      <Plug className="h-4 w-4 mr-2" />
+                    )}
+                    Test Connection
+                  </Button>
                 </div>
-                <CardDescription>Configure the NetworkCloud API connection</CardDescription>
+                <CardDescription>Configure the NetworkCloud API connection. Note: The target server must have CORS enabled for cross-origin requests to work.</CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="space-y-4">
                 <Form {...apiConfigForm}>
                   <form className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <FormField
@@ -423,6 +671,64 @@ export default function AgentSimulator() {
                     />
                   </form>
                 </Form>
+                
+                {connectionStatus !== 'untested' && (
+                  <div 
+                    className={`p-3 rounded-md border ${
+                      connectionStatus === 'connected' 
+                        ? 'bg-emerald-500/10 border-emerald-500/30' 
+                        : connectionStatus === 'error'
+                        ? 'bg-red-500/10 border-red-500/30'
+                        : 'bg-muted border-border'
+                    }`}
+                    data-testid="connection-status-panel"
+                  >
+                    <div className="flex items-start gap-3">
+                      {connectionStatus === 'testing' && (
+                        <>
+                          <Loader2 className="h-5 w-5 text-muted-foreground animate-spin shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-medium text-sm">Testing connection...</p>
+                            <p className="text-xs text-muted-foreground">Checking server availability and token validity</p>
+                          </div>
+                        </>
+                      )}
+                      {connectionStatus === 'connected' && (
+                        <>
+                          <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0 mt-0.5" />
+                          <div>
+                            <p className="font-medium text-sm text-emerald-700 dark:text-emerald-400" data-testid="text-connection-success">Connection Successful</p>
+                            <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80">Server is reachable and API token is valid</p>
+                          </div>
+                        </>
+                      )}
+                      {connectionStatus === 'error' && lastConnectionError && (
+                        <>
+                          {lastConnectionError.type === 'auth' ? (
+                            <ShieldAlert className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                          ) : lastConnectionError.type === 'network' ? (
+                            <WifiOff className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                          ) : lastConnectionError.type === 'timeout' ? (
+                            <Clock className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                          ) : (
+                            <AlertTriangle className="h-5 w-5 text-red-500 shrink-0 mt-0.5" />
+                          )}
+                          <div>
+                            <p className="font-medium text-sm text-red-700 dark:text-red-400" data-testid="text-connection-error">
+                              {lastConnectionError.message}
+                              {lastConnectionError.statusCode && ` (${lastConnectionError.statusCode})`}
+                            </p>
+                            {lastConnectionError.details && (
+                              <p className="text-xs text-red-600/80 dark:text-red-400/80 mt-0.5" data-testid="text-connection-error-details">
+                                {lastConnectionError.details}
+                              </p>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
             
